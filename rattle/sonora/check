@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+APP="$ROOT/dsp_flow/sonora/gedk_app"
+PROTO="$ROOT/prototypes"
+
+echo "[1/6] Zero-axiom check on prototypes/sonora/ and prototypes/dsp_core/"
+if grep -rnE '^\s*(pub\s+)?(axiom|postulate)\b|\b(sorry|admit|unproved)\b|proved\s*=\s*False' "$PROTO/sonora/" "$PROTO/dsp_core/"; then
+    echo "FAIL: axiom/postulate/sorry/admit/unproved found in prototypes/sonora/ or prototypes/dsp_core/" >&2
+    exit 1
+fi
+echo "OK: ZERO_AXIOMS_CONFIRMED"
+
+echo "[2/6] Bazel proofs + tests (nocache) + shared library"
+(
+    cd "$PROTO"
+    bazel test //sonora/... //dsp_core/... --nocache_test_results
+    bazel build //sonora:sonora_bridge //sonora:libsonora_rattle.so
+)
+
+echo "[3/6] Cargo fmt check"
+(cd "$APP" && cargo fmt --check)
+
+echo "[4/6] Default zero-Rattle pure-Rust tests + orig_baseline tests (--offline --release)"
+(cd "$APP" && cargo test --offline --release --quiet)
+(cd "$APP" && cargo test --offline --release --features orig_baseline --quiet)
+
+echo "[5/6] Rattle-enabled tests across all 6 SONORA_RATTLE selectors"
+for sel in rust fft aec3 ns all opt; do
+    echo "  -> SONORA_RATTLE=$sel"
+    (cd "$APP" && SONORA_RATTLE="$sel" cargo test --offline --release --features rattle --quiet)
+done
+
+echo "[6/6] Bit-exact 0-ULP parity hash agreement (orig vs rattle-opt vs default backport)"
+H_ORIG="$(cd "$APP" && cargo run --offline --release --features orig_baseline --bin bench_sonora --quiet -- --parity)"
+H_OPT="$(cd "$APP" && SONORA_RATTLE=opt cargo run --offline --release --features rattle --bin bench_sonora --quiet -- --parity)"
+H_BP="$(cd "$APP" && cargo run --offline --release --bin bench_sonora --quiet -- --parity)"
+echo "  orig:     $H_ORIG"
+echo "  opt:      $H_OPT"
+echo "  backport: $H_BP"
+if [[ "$H_ORIG" != "$H_OPT" || "$H_ORIG" != "$H_BP" ]]; then
+    echo "FAIL: parity hash mismatch across variants" >&2
+    exit 1
+fi
+
+echo "ALL SONORA CHECKS PASSED"

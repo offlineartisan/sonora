@@ -1,0 +1,99 @@
+-- 0-axiom Algebraic Ooura FFT Butterfly Theorems over ℚ and ℤ:
+--   1. Radix-4 butterfly Parseval energy conservation over ℚ and ℤ
+--   2. Radix-4 forward/backward butterfly conjugation-involution roundtrip (scale 4) over ℚ
+--   3. DC/Nyquist split-recombine exact roundtrip over ℚ
+--   4. Real-FFT split-radix pair exact roundtrip (wkr^2 + wki^2 = wkr) over ℚ
+
+from Rattle.dsp_core.specs.Lemmas.ZRing use to_rat_inj, z_to_rat
+from Rattle.ooura_fft.specs use
+    CpxQ, CpxZ, dc_nyq_bwd_q, dc_nyq_fwd_q, norm_sq_q, norm_sq_z, qfour,
+    radix4_bwd_q, radix4_fwd_q, radix4_fwd_z, rftb_pair_q, rftf_pair_q
+from RattleFloats.Solve.Rat use alike, atom, ring
+from RattleIntegers.Integer use pos, ℤ, ◌*ℤ◌, ◌+ℤ◌
+from reals.Rational.Rat use neg as qneg, ℚ, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌//◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- 1. Radix-4 Butterfly Parseval Conservation over ℚ
+pub radix4_parseval_q : (a0 a1 a2 a3 : CpxQ)
+    → let y = radix4_fwd_q a0 a1 a2 a3 in
+      norm_sq_q y.0 +ℚ norm_sq_q y.1 +ℚ norm_sq_q y.2 +ℚ norm_sq_q y.3
+      ≡ qfour *ℚ (norm_sq_q a0 +ℚ norm_sq_q a1 +ℚ norm_sq_q a2 +ℚ norm_sq_q a3)
+radix4_parseval_q a0 a1 a2 a3 = ring (reify atom) unfold alike in tt
+
+-- 2. Radix-4 Butterfly Parseval Conservation over ℤ
+pub radix4_parseval_z : (a0 a1 a2 a3 : CpxZ)
+    → let y = radix4_fwd_z a0 a1 a2 a3 in
+      norm_sq_z y.0 +ℤ norm_sq_z y.1 +ℤ norm_sq_z y.2 +ℤ norm_sq_z y.3
+      ≡ pos 4 *ℤ (norm_sq_z a0 +ℤ norm_sq_z a1 +ℤ norm_sq_z a2 +ℤ norm_sq_z a3)
+radix4_parseval_z a0 a1 a2 a3 =
+    to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt))
+
+-- 3. Radix-4 Backward-of-Forward (with Ooura bit-reversed permutation & conjugation) recovers 4*conj(a)
+pub radix4_roundtrip_q : (a0 a1 a2 a3 : CpxQ)
+    → let y = radix4_fwd_q a0 a1 a2 a3 in
+      let z = radix4_bwd_q y.0 y.2 y.3 y.1 in
+      z ≡ ( (qfour *ℚ a0.0, qneg (qfour *ℚ a0.1))
+          , (qfour *ℚ a2.0, qneg (qfour *ℚ a2.1))
+          , (qfour *ℚ a1.0, qneg (qfour *ℚ a1.1))
+          , (qfour *ℚ a3.0, qneg (qfour *ℚ a3.1))
+          )
+radix4_roundtrip_q a0 a1 a2 a3 =
+    let e0 = ring (reify atom) unfold alike in tt in
+    let e1 = ring (reify atom) unfold alike in tt in
+    let e2 = ring (reify atom) unfold alike in tt in
+    let e3 = ring (reify atom) unfold alike in tt in
+    let e4 = ring (reify atom) unfold alike in tt in
+    let e5 = ring (reify atom) unfold alike in tt in
+    let e6 = ring (reify atom) unfold alike in tt in
+    let e7 = ring (reify atom) unfold alike in tt in
+    λ i. ((e0 i, e1 i), (e2 i, e3 i), (e4 i, e5 i), (e6 i, e7 i))
+
+-- 4. DC / Nyquist Split-Recombine Exact Roundtrip over ℚ
+pub dc_nyq_roundtrip_q : (z : CpxQ)
+    → dc_nyq_bwd_q (dc_nyq_fwd_q z) ≡ z
+dc_nyq_roundtrip_q z =
+    let e0 = ring (reify atom) unfold alike in tt in
+    let e1 = ring (reify atom) unfold alike in tt in
+    λ i. (e0 i, e1 i)
+
+-- 5. Real-FFT Split-Radix Pair Roundtrip over ℚ (when wkr^2 + wki^2 = wkr)
+pub rft_pair_roundtrip_q : (wkr wki : ℚ) (a b : CpxQ)
+    → wkr *ℚ wkr +ℚ wki *ℚ wki ≡ wkr
+    → let f = rftf_pair_q wkr wki a b in
+      let g = rftb_pair_q wkr wki f.0 f.1 in
+      g ≡ ((a.0, qneg a.1), (b.0, qneg b.1))
+rft_pair_roundtrip_q wkr wki a b hcircle =
+    let q = wkr *ℚ wkr +ℚ wki *ℚ wki in
+    let e0_1 : (rftb_pair_q wkr wki (rftf_pair_q wkr wki a b).0 (rftf_pair_q wkr wki a b).1).0.0
+             ≡ a.0 +ℚ (q -ℚ wkr) *ℚ (2 // 1 *ℚ (a.0 -ℚ b.0)) =
+        ring (reify atom) unfold alike in tt in
+    let e0_2 = ap (λ x. a.0 +ℚ (x -ℚ wkr) *ℚ (2 // 1 *ℚ (a.0 -ℚ b.0))) hcircle in
+    let e0_3 : a.0 +ℚ (wkr -ℚ wkr) *ℚ (2 // 1 *ℚ (a.0 -ℚ b.0)) ≡ a.0 =
+        ring (reify atom) unfold alike in tt in
+    let e0 = e0_1 ∙ e0_2 ∙ e0_3 in
+
+    let e1_1 : (rftb_pair_q wkr wki (rftf_pair_q wkr wki a b).0 (rftf_pair_q wkr wki a b).1).0.1
+             ≡ qneg a.1 -ℚ (q -ℚ wkr) *ℚ (2 // 1 *ℚ (a.1 +ℚ b.1)) =
+        ring (reify atom) unfold alike in tt in
+    let e1_2 = ap (λ x. qneg a.1 -ℚ (x -ℚ wkr) *ℚ (2 // 1 *ℚ (a.1 +ℚ b.1))) hcircle in
+    let e1_3 : qneg a.1 -ℚ (wkr -ℚ wkr) *ℚ (2 // 1 *ℚ (a.1 +ℚ b.1)) ≡ qneg a.1 =
+        ring (reify atom) unfold alike in tt in
+    let e1 = e1_1 ∙ e1_2 ∙ e1_3 in
+
+    let e2_1 : (rftb_pair_q wkr wki (rftf_pair_q wkr wki a b).0 (rftf_pair_q wkr wki a b).1).1.0
+             ≡ b.0 -ℚ (q -ℚ wkr) *ℚ (2 // 1 *ℚ (a.0 -ℚ b.0)) =
+        ring (reify atom) unfold alike in tt in
+    let e2_2 = ap (λ x. b.0 -ℚ (x -ℚ wkr) *ℚ (2 // 1 *ℚ (a.0 -ℚ b.0))) hcircle in
+    let e2_3 : b.0 -ℚ (wkr -ℚ wkr) *ℚ (2 // 1 *ℚ (a.0 -ℚ b.0)) ≡ b.0 =
+        ring (reify atom) unfold alike in tt in
+    let e2 = e2_1 ∙ e2_2 ∙ e2_3 in
+
+    let e3_1 : (rftb_pair_q wkr wki (rftf_pair_q wkr wki a b).0 (rftf_pair_q wkr wki a b).1).1.1
+             ≡ qneg b.1 -ℚ (q -ℚ wkr) *ℚ (2 // 1 *ℚ (a.1 +ℚ b.1)) =
+        ring (reify atom) unfold alike in tt in
+    let e3_2 = ap (λ x. qneg b.1 -ℚ (x -ℚ wkr) *ℚ (2 // 1 *ℚ (a.1 +ℚ b.1))) hcircle in
+    let e3_3 : qneg b.1 -ℚ (wkr -ℚ wkr) *ℚ (2 // 1 *ℚ (a.1 +ℚ b.1)) ≡ qneg b.1 =
+        ring (reify atom) unfold alike in tt in
+    let e3 = e3_1 ∙ e3_2 ∙ e3_3 in
+
+    λ i. ((e0 i, e1 i), (e2 i, e3 i))

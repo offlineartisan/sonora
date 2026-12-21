@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "ooura_fft",
+    visibility = ["//sonora:__subpackages__"],
+    deps = [
+        "//dsp_core",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "ooura_fft_test",
+    size = "small",
+    crate = ":ooura_fft",
+)

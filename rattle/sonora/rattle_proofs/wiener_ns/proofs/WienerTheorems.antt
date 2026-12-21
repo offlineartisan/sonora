@@ -1,0 +1,141 @@
+-- 0-axiom Algebraic Wiener Noise Suppression Theorems over ℚ:
+--   1. Directed-decision SNR non-negativity: 0 <= prev, 0 <= cur => 0 <= 0.98*prev + 0.02*cur
+--   2. Wiener gain boundedness: 0 <= s, 0 < a => 0 <= s / (a + s) <= 1
+--   3. Wiener gain monotonicity in prior SNR: 0 <= s1 <= s2, 0 < a => g(s1, a) <= g(s2, a)
+--   4. Startup convex blending preserves [lo, hi] bounds for 0 <= n <= N, 0 < N
+
+from Rattle.wiener_ns.specs use directed_decision_q, startup_blend_q, wiener_gain_q
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌
+from reals.Rational.Rat use
+    inv, ℚ, 𝟘, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌≤◌ as ◌≤ℚ◌
+from reals.Rational.RatLaws use mul-inv, ℚ_algebra
+from reals.Solver.Order use mul_cancel, mul_mono, ≤_of_≡
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+infix 50 ◌<ℚ◌
+abbrev ◌<ℚ◌ : ℚ → ℚ → Type 0
+x <ℚ y = ¬ (y ≤ℚ x)
+
+pos_ne_zero : (d : ℚ) → 𝟘 <ℚ d → ¬ (d ≡ 𝟘)
+pos_ne_zero d hpos heq = hpos (≤_of_≡ ℚ_algebra d 𝟘 heq)
+
+inv_nonneg_of_pos : (d : ℚ) → 𝟘 <ℚ d → 𝟘 ≤ℚ inv d
+inv_nonneg_of_pos d hpos =
+    let h1 : d *ℚ inv d ≡ 𝟙 = mul-inv d (pos_ne_zero d hpos) in
+    let h0d : 𝟘 *ℚ d ≡ 𝟘 = ring (reify atom) unfold alike in tt in
+    let hid : inv d *ℚ d ≡ 𝟙 =
+        (ring (reify atom) unfold alike in tt) ∙ h1 in
+    let hle : 𝟘 *ℚ d ≤ℚ inv d *ℚ d =
+        lin (h0d & hid) (reify atom) unfold follows in tt in
+    mul_cancel ℚ_algebra 𝟘 (inv d) d hpos hle
+
+-- 1. Directed-decision SNR estimator preserves non-negativity
+pub directed_decision_nonneg_q : (prev cur : ℚ)
+    → 𝟘 ≤ℚ prev
+    → 𝟘 ≤ℚ cur
+    → 𝟘 ≤ℚ directed_decision_q prev cur
+directed_decision_nonneg_q prev cur hp hc =
+    lin (hp & hc) (reify atom) unfold follows in tt
+
+-- 2. Wiener gain s / (a + s) lies in [0, 1] for s >= 0, a > 0
+pub wiener_gain_bounded_q : (s a : ℚ)
+    → 𝟘 ≤ℚ s
+    → 𝟘 <ℚ a
+    → (𝟘 ≤ℚ wiener_gain_q s a) × (wiener_gain_q s a ≤ℚ 𝟙)
+wiener_gain_bounded_q s a hs ha =
+    let d = a +ℚ s in
+    let hd_pos : 𝟘 <ℚ d = λ hle. ha (lin (hs & hle) (reify atom) unfold follows in tt) in
+    let hinv_nn : 𝟘 ≤ℚ inv d = inv_nonneg_of_pos d hd_pos in
+    let hmul_inv : d *ℚ inv d ≡ 𝟙 = mul-inv d (pos_ne_zero d hd_pos) in
+    let hlow_raw : 𝟘 *ℚ inv d ≤ℚ s *ℚ inv d = mul_mono ℚ_algebra 𝟘 s (inv d) hinv_nn hs in
+    let hlow : 𝟘 ≤ℚ wiener_gain_q s a =
+        lin hlow_raw (reify atom) unfold follows in tt in
+    let hs_le_d : s ≤ℚ d =
+        let ha_nn : 𝟘 ≤ℚ a =
+            ℚ_algebra.stable 𝟘 a (λ hna. ha (ℚ_algebra.total 𝟘 a hna)) in
+        lin ha_nn (reify atom) unfold follows in tt in
+    let hhi_raw : s *ℚ inv d ≤ℚ d *ℚ inv d = mul_mono ℚ_algebra s d (inv d) hinv_nn hs_le_d in
+    let hhi : wiener_gain_q s a ≤ℚ 𝟙 =
+        lin (hhi_raw & hmul_inv) (reify atom) unfold follows in tt in
+    (hlow, hhi)
+
+-- 3. Wiener gain is monotone increasing in prior SNR
+pub wiener_gain_monotone_q : (s1 s2 a : ℚ)
+    → 𝟘 ≤ℚ s1
+    → s1 ≤ℚ s2
+    → 𝟘 <ℚ a
+    → wiener_gain_q s1 a ≤ℚ wiener_gain_q s2 a
+wiener_gain_monotone_q s1 s2 a hs1 hle ha =
+    let d1 = a +ℚ s1 in
+    let d2 = a +ℚ s2 in
+    let hd1_pos : 𝟘 <ℚ d1 = λ h. ha (lin (hs1 & h) (reify atom) unfold follows in tt) in
+    let hs2 : 𝟘 ≤ℚ s2 = lin (hs1 & hle) (reify atom) unfold follows in tt in
+    let hd2_pos : 𝟘 <ℚ d2 = λ h. ha (lin (hs2 & h) (reify atom) unfold follows in tt) in
+    let hi1 : d1 *ℚ inv d1 ≡ 𝟙 = mul-inv d1 (pos_ne_zero d1 hd1_pos) in
+    let hi2 : d2 *ℚ inv d2 ≡ 𝟙 = mul-inv d2 (pos_ne_zero d2 hd2_pos) in
+    let ha_nn : 𝟘 ≤ℚ a =
+        ℚ_algebra.stable 𝟘 a (λ hna. ha (ℚ_algebra.total 𝟘 a hna)) in
+    let h_sa : s1 *ℚ a ≤ℚ s2 *ℚ a = mul_mono ℚ_algebra s1 s2 a ha_nn hle in
+    let lhs_eq : wiener_gain_q s1 a *ℚ d1 *ℚ d2 ≡ s1 *ℚ d2 =
+        let p1 : wiener_gain_q s1 a *ℚ d1 *ℚ d2 ≡ s1 *ℚ d2 *ℚ (d1 *ℚ inv d1) =
+            ring (reify atom) unfold alike in tt in
+        let p2 = ap (λ x. s1 *ℚ d2 *ℚ x) hi1 in
+        let p3 : s1 *ℚ d2 *ℚ 𝟙 ≡ s1 *ℚ d2 = ring (reify atom) unfold alike in tt in
+        p1 ∙ p2 ∙ p3 in
+    let rhs_eq : wiener_gain_q s2 a *ℚ d1 *ℚ d2 ≡ s2 *ℚ d1 =
+        let p1 : wiener_gain_q s2 a *ℚ d1 *ℚ d2 ≡ s2 *ℚ d1 *ℚ (d2 *ℚ inv d2) =
+            ring (reify atom) unfold alike in tt in
+        let p2 = ap (λ x. s2 *ℚ d1 *ℚ x) hi2 in
+        let p3 : s2 *ℚ d1 *ℚ 𝟙 ≡ s2 *ℚ d1 = ring (reify atom) unfold alike in tt in
+        p1 ∙ p2 ∙ p3 in
+    let h_cross : s1 *ℚ d2 ≤ℚ s2 *ℚ d1 =
+        let e1 : s1 *ℚ d2 ≡ s1 *ℚ a +ℚ s1 *ℚ s2 = ring (reify atom) unfold alike in tt in
+        let e2 : s2 *ℚ d1 ≡ s2 *ℚ a +ℚ s1 *ℚ s2 = ring (reify atom) unfold alike in tt in
+        lin (h_sa & e1 & e2) (reify atom) unfold follows in tt in
+    let h_step1 : (wiener_gain_q s1 a *ℚ d1) *ℚ d2 ≤ℚ (wiener_gain_q s2 a *ℚ d1) *ℚ d2 =
+        lin (h_cross & lhs_eq & rhs_eq) (reify atom) unfold follows in tt in
+    let h_step2 : wiener_gain_q s1 a *ℚ d1 ≤ℚ wiener_gain_q s2 a *ℚ d1 =
+        mul_cancel ℚ_algebra (wiener_gain_q s1 a *ℚ d1) (wiener_gain_q s2 a *ℚ d1) d2 hd2_pos h_step1 in
+    mul_cancel ℚ_algebra (wiener_gain_q s1 a) (wiener_gain_q s2 a) d1 hd1_pos h_step2
+
+-- 4. Startup convex blending preserves [lo, hi] bounds
+pub startup_blend_bounded_q : (g1 g2 lo hi n total : ℚ)
+    → lo ≤ℚ g1 → g1 ≤ℚ hi
+    → lo ≤ℚ g2 → g2 ≤ℚ hi
+    → 𝟘 ≤ℚ n → n ≤ℚ total → 𝟘 <ℚ total
+    → (lo ≤ℚ startup_blend_q g1 g2 n total) × (startup_blend_q g1 g2 n total ≤ℚ hi)
+startup_blend_bounded_q g1 g2 lo hi n total h1l h1h h2l h2h hn hnt htot =
+    let rem = total -ℚ n in
+    let hrem : 𝟘 ≤ℚ rem = lin hnt (reify atom) unfold follows in tt in
+    let hinv : 𝟘 ≤ℚ inv total = inv_nonneg_of_pos total htot in
+    let hti : total *ℚ inv total ≡ 𝟙 = mul-inv total (pos_ne_zero total htot) in
+    let c1l : lo *ℚ n ≤ℚ g1 *ℚ n = mul_mono ℚ_algebra lo g1 n hn h1l in
+    let c2l : lo *ℚ rem ≤ℚ g2 *ℚ rem = mul_mono ℚ_algebra lo g2 rem hrem h2l in
+    let sum_l : lo *ℚ total ≤ℚ n *ℚ g1 +ℚ rem *ℚ g2 =
+        let e_lo : lo *ℚ total ≡ lo *ℚ n +ℚ lo *ℚ rem = ring (reify atom) unfold alike in tt in
+        let e_num : n *ℚ g1 +ℚ rem *ℚ g2 ≡ g1 *ℚ n +ℚ g2 *ℚ rem = ring (reify atom) unfold alike in tt in
+        lin (c1l & c2l & e_lo & e_num) (reify atom) unfold follows in tt in
+    let res_l_raw : (lo *ℚ total) *ℚ inv total ≤ℚ startup_blend_q g1 g2 n total =
+        mul_mono ℚ_algebra (lo *ℚ total) (n *ℚ g1 +ℚ rem *ℚ g2) (inv total) hinv sum_l in
+    let e_lo_cancel : (lo *ℚ total) *ℚ inv total ≡ lo =
+        (ring (reify atom) unfold alike in tt)
+        ∙ ap (λ x. lo *ℚ x) hti
+        ∙ (ring (reify atom) unfold alike in tt) in
+    let res_l : lo ≤ℚ startup_blend_q g1 g2 n total =
+        lin (res_l_raw & e_lo_cancel) (reify atom) unfold follows in tt in
+
+    let c1h : g1 *ℚ n ≤ℚ hi *ℚ n = mul_mono ℚ_algebra g1 hi n hn h1h in
+    let c2h : g2 *ℚ rem ≤ℚ hi *ℚ rem = mul_mono ℚ_algebra g2 hi rem hrem h2h in
+    let sum_h : n *ℚ g1 +ℚ rem *ℚ g2 ≤ℚ hi *ℚ total =
+        let e_hi : hi *ℚ total ≡ hi *ℚ n +ℚ hi *ℚ rem = ring (reify atom) unfold alike in tt in
+        let e_num : n *ℚ g1 +ℚ rem *ℚ g2 ≡ g1 *ℚ n +ℚ g2 *ℚ rem = ring (reify atom) unfold alike in tt in
+        lin (c1h & c2h & e_hi & e_num) (reify atom) unfold follows in tt in
+    let res_h_raw : startup_blend_q g1 g2 n total ≤ℚ (hi *ℚ total) *ℚ inv total =
+        mul_mono ℚ_algebra (n *ℚ g1 +ℚ rem *ℚ g2) (hi *ℚ total) (inv total) hinv sum_h in
+    let e_hi_cancel : (hi *ℚ total) *ℚ inv total ≡ hi =
+        (ring (reify atom) unfold alike in tt)
+        ∙ ap (λ x. hi *ℚ x) hti
+        ∙ (ring (reify atom) unfold alike in tt) in
+    let res_h : startup_blend_q g1 g2 n total ≤ℚ hi =
+        lin (res_h_raw & e_hi_cancel) (reify atom) unfold follows in tt in
+    (res_l, res_h)

@@ -1,0 +1,135 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod WienerTheorems
+
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.wiener_ns.crate.needs use
+    clamp_unit_01-returns-clause-finite-goal,
+    clamp_unit_01-returns-clause-gain_bound-goal,
+    clamp_unit_01-returns-clause-not_nan-goal,
+    clamp_wiener_gain-returns-clause-finite-goal,
+    clamp_wiener_gain-returns-clause-gain_bound-goal,
+    clamp_wiener_gain-returns-clause-not_nan-goal
+from Rattle.wiener_ns.specs use GainBounded, IsFinite, NotNan
+from RattleFloats.Ieee use Float, binary32, fin, inf, nan, of_bits
+from RattleFloats.Proofs.Bounds use finite_between, val_mono, ◌≤ᶠ◌
+from RattleFloats.Proofs.FloatOps use val-zero
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌
+from RattleFloats.Value use val
+from RattleIntegers.Integer use pos
+from RattleIntegers.Proofs.Integer use integers
+from reals.Rational.Rat use ℚ, 𝟘, 𝟙, ◌≤◌
+from std.Bool use false
+from std.Logic use inl, inr
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (with_elements, integers)
+
+finite_to_not_nan : (x : Float) → IsFinite x → NotNan x
+finite_to_not_nan (fin _ _ _) _ = tt
+finite_to_not_nan (inf _) never = absurd never
+finite_to_not_nan (nan _ _ _) never = absurd never
+
+zero_gain_bounded : GainBounded (of_bits binary32 0)
+zero_gain_bounded =
+    let z : val (of_bits binary32 0) ≡ 𝟘 = val-zero false (pos 0) in
+    ( lin z (reify atom) unfold follows in tt
+    , lin z (reify atom) unfold follows in tt
+    )
+
+one_gain_bounded : GainBounded (of_bits binary32 1065353216)
+unfolding val
+one_gain_bounded =
+    let v : val (of_bits binary32 1065353216) ≡ 𝟙 = ring (reify atom) unfold alike in tt in
+    ( lin v (reify atom) unfold follows in tt
+    , lin v (reify atom) unfold follows in tt
+    )
+
+between_gain_ok : (lo x : Float)
+    → IsFinite lo
+    → GainBounded lo
+    → lo ≤ᶠ x
+    → x ≤ᶠ of_bits binary32 1065353216
+    → IsFinite x × GainBounded x
+unfolding val
+between_gain_ok lo x flo blo hlo hhi =
+    let fx : IsFinite x =
+        finite_between lo (of_bits binary32 1065353216) x flo tt hlo hhi in
+    let vlo : val lo ≤ val x = val_mono lo x flo fx hlo in
+    let vhi : val x ≤ val (of_bits binary32 1065353216) =
+        val_mono x (of_bits binary32 1065353216) fx tt hhi in
+    let hi_eq : val (of_bits binary32 1065353216) ≡ 𝟙 = ring (reify atom) unfold alike in tt in
+    let bx : GainBounded x =
+        ( lin (blo.0 & vlo) (reify atom) unfold follows in tt
+        , lin (vhi & hi_eq) (reify atom) unfold follows in tt
+        ) in
+    (fx, bx)
+
+pub clamp_unit_01-returns-clause-finite {𝓁} : clamp_unit_01-returns-clause-finite-goal {𝓁}
+clamp_unit_01-returns-clause-finite known =
+    elim known.if-x-ge0.branch [
+      | inl ge ↦
+          elim ge.if-x-le.branch [
+            | inl le ↦
+                subst IsFinite (sym (ge.value-is ∙ le.value-is))
+                  (between_gain_ok (of_bits binary32 0) known.args.x tt zero_gain_bounded ge.if-x-ge0.is le.if-x-le.is).0
+            | inr gt ↦
+                subst IsFinite (sym (ge.value-is ∙ gt.value-is)) tt
+          ]
+      | inr ng ↦
+          subst IsFinite (sym ng.value-is) tt
+    ]
+
+pub clamp_unit_01-returns-clause-not_nan {𝓁} : clamp_unit_01-returns-clause-not_nan-goal {𝓁}
+clamp_unit_01-returns-clause-not_nan known =
+    finite_to_not_nan _ (clamp_unit_01-returns-clause-finite known)
+
+pub clamp_unit_01-returns-clause-gain_bound {𝓁} : clamp_unit_01-returns-clause-gain_bound-goal {𝓁}
+clamp_unit_01-returns-clause-gain_bound known =
+    elim known.if-x-ge0.branch [
+      | inl ge ↦
+          elim ge.if-x-le.branch [
+            | inl le ↦
+                subst GainBounded (sym (ge.value-is ∙ le.value-is))
+                  (between_gain_ok (of_bits binary32 0) known.args.x tt zero_gain_bounded ge.if-x-ge0.is le.if-x-le.is).1
+            | inr gt ↦
+                subst GainBounded (sym (ge.value-is ∙ gt.value-is)) one_gain_bounded
+          ]
+      | inr ng ↦
+          subst GainBounded (sym ng.value-is) zero_gain_bounded
+    ]
+
+pub clamp_wiener_gain-returns-clause-finite {𝓁} : clamp_wiener_gain-returns-clause-finite-goal {𝓁}
+clamp_wiener_gain-returns-clause-finite known =
+    elim known.if-x-min_gain.branch [
+      | inl ge ↦
+          elim ge.if-x-le.branch [
+            | inl le ↦
+                subst IsFinite (sym (ge.value-is ∙ le.value-is))
+                  (between_gain_ok known.args.min_gain known.args.x known.requires.min_finite known.requires.min_bound ge.if-x-min_gain.is le.if-x-le.is).0
+            | inr gt ↦
+                subst IsFinite (sym (ge.value-is ∙ gt.value-is)) tt
+          ]
+      | inr ng ↦
+          subst IsFinite (sym ng.value-is) known.requires.min_finite
+    ]
+
+pub clamp_wiener_gain-returns-clause-not_nan {𝓁} : clamp_wiener_gain-returns-clause-not_nan-goal {𝓁}
+clamp_wiener_gain-returns-clause-not_nan known =
+    finite_to_not_nan _ (clamp_wiener_gain-returns-clause-finite known)
+
+pub clamp_wiener_gain-returns-clause-gain_bound {𝓁} : clamp_wiener_gain-returns-clause-gain_bound-goal {𝓁}
+clamp_wiener_gain-returns-clause-gain_bound known =
+    elim known.if-x-min_gain.branch [
+      | inl ge ↦
+          elim ge.if-x-le.branch [
+            | inl le ↦
+                subst GainBounded (sym (ge.value-is ∙ le.value-is))
+                  (between_gain_ok known.args.min_gain known.args.x known.requires.min_finite known.requires.min_bound ge.if-x-min_gain.is le.if-x-le.is).1
+            | inr gt ↦
+                subst GainBounded (sym (ge.value-is ∙ gt.value-is)) one_gain_bounded
+          ]
+      | inr ng ↦
+          subst GainBounded (sym ng.value-is) known.requires.min_bound
+    ]

@@ -1,0 +1,49 @@
+from RattleIeee.Arithmetic use add, mul
+from RattleIeee.Float use Float, binary32
+from RattleIntegers.Integer use neg_ℤ, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from reals.Rational.Rat use
+    neg as qneg, ℚ, 𝟘, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌
+
+-- Exact IEEE-754 binary32 power spectrum bin spec (Regime B)
+abbrev pub power_bin32_spec : Float → Float → Float
+power_bin32_spec re im = add binary32 (mul binary32 re re) (mul binary32 im im)
+
+-- Exact Algebraic Complex Partitioned MAC Specs over ℚ and ℤ (Regime C)
+abbrev pub CpxQ : Type 0
+CpxQ = ℚ × ℚ
+
+abbrev pub CpxZ : Type 0
+CpxZ = ℤ × ℤ
+
+abbrev pub cadd_q : CpxQ → CpxQ → CpxQ
+cadd_q a b = (a.0 +ℚ b.0, a.1 +ℚ b.1)
+
+abbrev pub cconj_q : CpxQ → CpxQ
+cconj_q z = (z.0, qneg z.1)
+
+abbrev pub cmul_std_q : CpxQ → CpxQ → CpxQ
+cmul_std_q x h = (x.0 *ℚ h.0 -ℚ x.1 *ℚ h.1, x.0 *ℚ h.1 +ℚ x.1 *ℚ h.0)
+
+abbrev pub cmul_conj_q : CpxQ → CpxQ → CpxQ
+cmul_conj_q x g = (x.0 *ℚ g.0 +ℚ x.1 *ℚ g.1, x.0 *ℚ g.1 -ℚ x.1 *ℚ g.0)
+
+abbrev pub mac_std_q : CpxQ → CpxQ → CpxQ → CpxQ
+mac_std_q acc x h = cadd_q acc (cmul_std_q x h)
+
+abbrev pub mac_conj_q : CpxQ → CpxQ → CpxQ → CpxQ
+mac_conj_q acc x g = cadd_q acc (cmul_conj_q x g)
+
+abbrev pub power_q : CpxQ → ℚ
+power_q z = z.0 *ℚ z.0 +ℚ z.1 *ℚ z.1
+
+abbrev pub cconj_z : CpxZ → CpxZ
+cconj_z z = (z.0, neg_ℤ z.1)
+
+abbrev pub cmul_std_z : CpxZ → CpxZ → CpxZ
+cmul_std_z x h = (x.0 *ℤ h.0 -ℤ x.1 *ℤ h.1, x.0 *ℤ h.1 +ℤ x.1 *ℤ h.0)
+
+abbrev pub cmul_conj_z : CpxZ → CpxZ → CpxZ
+cmul_conj_z x g = (x.0 *ℤ g.0 +ℤ x.1 *ℤ g.1, x.0 *ℤ g.1 -ℤ x.1 *ℤ g.0)
+
+abbrev pub power_z : CpxZ → ℤ
+power_z z = z.0 *ℤ z.0 +ℤ z.1 *ℤ z.1

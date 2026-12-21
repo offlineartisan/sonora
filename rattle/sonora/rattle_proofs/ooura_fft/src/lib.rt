@@ -1,0 +1,544 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Verified `#![total]` 128-point Ooura real FFT (`ooura_fft`) matching WebRTC/Sonora
+//! at 0 ULP bit-exact IEEE-754 `f32` (matching `ooura_fft_sse2` operation order).
+
+ghost { from RattleIeee.Float use canonicalize };
+
+pub const FFT_SIZE: usize = 128;
+
+pub const RDFT_W: [f32; 64] = [
+    1.000_000_0, 0.000_000_0,
+    0.707_106_77, 0.707_106_77,
+    0.923_879_56, 0.382_683_46,
+    0.382_683_46, 0.923_879_56,
+    0.980_785_25, 0.195_090_32,
+    0.555_570_24, 0.831_469_6,
+    0.831_469_6, 0.555_570_24,
+    0.195_090_32, 0.980_785_25,
+    0.995_184_7, 0.098_017_14,
+    0.634_393_33, 0.773_010_43,
+    0.881_921_3, 0.471_396_74,
+    0.290_284_66, 0.956_940_35,
+    0.956_940_35, 0.290_284_66,
+    0.471_396_74, 0.881_921_3,
+    0.773_010_43, 0.634_393_33,
+    0.098_017_14, 0.995_184_7,
+    0.707_106_77, 0.499_397_72,
+    0.497_592_36, 0.494_588_26,
+    0.490_392_63, 0.485_015_63,
+    0.478_470_18, 0.470_772_03,
+    0.461_939_78, 0.451_994_63,
+    0.440_960_65, 0.428_864_3,
+    0.415_734_8, 0.401_603_76,
+    0.386_505_22, 0.370_475_6,
+    0.353_553_38, 0.335_779_5,
+    0.317_196_67, 0.297_849_66,
+    0.277_785_12, 0.257_051_38,
+    0.235_698_37, 0.213_777_54,
+    0.191_341_73, 0.168_444_93,
+    0.145_142_33, 0.121_490_1,
+    0.097_545_16, 0.073_365_234,
+    0.049_008_57, 0.024_533_838,
+];
+
+pub const RDFT_WK1R: [f32; 32] = [
+    1.000_000_000, 1.000_000_000, 0.707_106_769, 0.707_106_769,
+    0.923_879_564, 0.923_879_564, 0.382_683_456, 0.382_683_456,
+    0.980_785_251, 0.980_785_251, 0.555_570_245, 0.555_570_245,
+    0.831_469_595, 0.831_469_595, 0.195_090_324, 0.195_090_324,
+    0.995_184_720, 0.995_184_720, 0.634_393_334, 0.634_393_334,
+    0.881_921_291, 0.881_921_291, 0.290_284_663, 0.290_284_663,
+    0.956_940_353, 0.956_940_353, 0.471_396_744, 0.471_396_744,
+    0.773_010_433, 0.773_010_433, 0.098_017_141, 0.098_017_141,
+];
+
+pub const RDFT_WK2R: [f32; 32] = [
+    1.000_000_000, 1.000_000_000, -0.000_000_000, -0.000_000_000,
+    0.707_106_769, 0.707_106_769, -0.707_106_769, -0.707_106_769,
+    0.923_879_564, 0.923_879_564, -0.382_683_456, -0.382_683_456,
+    0.382_683_456, 0.382_683_456, -0.923_879_564, -0.923_879_564,
+    0.980_785_251, 0.980_785_251, -0.195_090_324, -0.195_090_324,
+    0.555_570_245, 0.555_570_245, -0.831_469_595, -0.831_469_595,
+    0.831_469_595, 0.831_469_595, -0.555_570_245, -0.555_570_245,
+    0.195_090_324, 0.195_090_324, -0.980_785_251, -0.980_785_251,
+];
+
+pub const RDFT_WK3R: [f32; 32] = [
+    1.000_000_000, 1.000_000_000, -0.707_106_769, -0.707_106_769,
+    0.382_683_456, 0.382_683_456, -0.923_879_564, -0.923_879_564,
+    0.831_469_536, 0.831_469_536, -0.980_785_251, -0.980_785_251,
+    -0.195_090_353, -0.195_090_353, -0.555_570_245, -0.555_570_245,
+    0.956_940_353, 0.956_940_353, -0.881_921_172, -0.881_921_172,
+    0.098_017_156, 0.098_017_156, -0.773_010_492, -0.773_010_492,
+    0.634_393_334, 0.634_393_334, -0.995_184_720, -0.995_184_720,
+    -0.471_396_863, -0.471_396_863, -0.290_284_693, -0.290_284_693,
+];
+
+pub const RDFT_WK1I: [f32; 32] = [
+    -0.000_000_000, 0.000_000_000, -0.707_106_769, 0.707_106_769,
+    -0.382_683_456, 0.382_683_456, -0.923_879_564, 0.923_879_564,
+    -0.195_090_324, 0.195_090_324, -0.831_469_595, 0.831_469_595,
+    -0.555_570_245, 0.555_570_245, -0.980_785_251, 0.980_785_251,
+    -0.098_017_141, 0.098_017_141, -0.773_010_433, 0.773_010_433,
+    -0.471_396_744, 0.471_396_744, -0.956_940_353, 0.956_940_353,
+    -0.290_284_663, 0.290_284_663, -0.881_921_291, 0.881_921_291,
+    -0.634_393_334, 0.634_393_334, -0.995_184_720, 0.995_184_720,
+];
+
+pub const RDFT_WK2I: [f32; 32] = [
+    -0.000_000_000, 0.000_000_000, -1.000_000_000, 1.000_000_000,
+    -0.707_106_769, 0.707_106_769, -0.707_106_769, 0.707_106_769,
+    -0.382_683_456, 0.382_683_456, -0.923_879_564, 0.923_879_564,
+    -0.923_879_564, 0.923_879_564, -0.382_683_456, 0.382_683_456,
+    -0.195_090_324, 0.195_090_324, -0.980_785_251, 0.980_785_251,
+    -0.831_469_595, 0.831_469_595, -0.555_570_245, 0.555_570_245,
+    -0.555_570_245, 0.555_570_245, -0.831_469_595, 0.831_469_595,
+    -0.980_785_251, 0.980_785_251, -0.195_090_324, 0.195_090_324,
+];
+
+pub const RDFT_WK3I: [f32; 32] = [
+    -0.000_000_000, 0.000_000_000, -0.707_106_769, 0.707_106_769,
+    -0.923_879_564, 0.923_879_564, 0.382_683_456, -0.382_683_456,
+    -0.555_570_245, 0.555_570_245, -0.195_090_353, 0.195_090_353,
+    -0.980_785_251, 0.980_785_251, 0.831_469_536, -0.831_469_536,
+    -0.290_284_693, 0.290_284_693, -0.471_396_863, 0.471_396_863,
+    -0.995_184_720, 0.995_184_720, 0.634_393_334, -0.634_393_334,
+    -0.773_010_492, 0.773_010_492, 0.098_017_156, -0.098_017_156,
+    -0.881_921_172, 0.881_921_172, 0.956_940_353, -0.956_940_353,
+];
+
+pub use dsp_core::{add32, mul32, neg32, sub32};
+
+/// Complex twiddle multiply matching SSE2 `wk_r * x + wk_i * swap(x)`.
+#[inline(always)]
+pub fn twiddle_mul_sse2(
+    xr: f32,
+    xi: f32,
+    wkr: f32,
+    wki_re: f32,
+    wki_im: f32,
+) -> (f32, f32)
+    ensures {
+        (canonicalize result.0, canonicalize result.1)
+        ≡ specs.twiddle_sse2_spec xr xi wkr wki_re wki_im
+    }
+{
+    (
+        add32(mul32(wkr, xr), mul32(wki_re, xi)),
+        add32(mul32(wkr, xi), mul32(wki_im, xr)),
+    )
+}
+
+/// Radix-4 butterfly without twiddles (forward).
+#[inline(always)]
+pub fn radix4_notw_fwd(
+    a0r: f32, a0i: f32,
+    a1r: f32, a1i: f32,
+    a2r: f32, a2i: f32,
+    a3r: f32, a3i: f32,
+) -> (f32, f32, f32, f32, f32, f32, f32, f32)
+    ensures {
+        (
+            canonicalize result.0, canonicalize result.1,
+            canonicalize result.2, canonicalize result.3,
+            canonicalize result.4, canonicalize result.5,
+            canonicalize result.6, canonicalize result.7,
+        )
+        ≡ specs.radix4_notw_fwd_spec a0r a0i a1r a1i a2r a2i a3r a3i
+    }
+{
+    let x0r = add32(a0r, a1r);
+    let x0i = add32(a0i, a1i);
+    let x1r = sub32(a0r, a1r);
+    let x1i = sub32(a0i, a1i);
+    let x2r = add32(a2r, a3r);
+    let x2i = add32(a2i, a3i);
+    let x3r = sub32(a2r, a3r);
+    let x3i = sub32(a2i, a3i);
+    (
+        add32(x0r, x2r),
+        add32(x0i, x2i),
+        sub32(x1r, x3i),
+        add32(x1i, x3r),
+        sub32(x0r, x2r),
+        sub32(x0i, x2i),
+        add32(x1r, x3i),
+        sub32(x1i, x3r),
+    )
+}
+
+#[inline(always)]
+fn swap_pair(a: &mut [f32; 128], i: usize, j: usize)
+    requires { (i + 1 < 128) × (j + 1 < 128) }
+{
+    let t0 = a[i];
+    let t1 = a[i + 1];
+    a[i] = a[j];
+    a[i + 1] = a[j + 1];
+    a[j] = t0;
+    a[j + 1] = t1;
+}
+
+/// Bit-reversal permutation for 128-point FFT.
+pub fn bitrv2_128(a: &mut [f32; 128]) {
+    let ip: [usize; 4] = [0, 64, 32, 96];
+    let mut k: usize = 0;
+    while k < 4 {
+        let mut j: usize = 0;
+        while j < k {
+            let j1 = 2 * j + ip[k];
+            let k1 = 2 * k + ip[j];
+            swap_pair(a, j1, k1);
+            let j2 = j1 + 8;
+            let k2 = k1 + 16;
+            swap_pair(a, j2, k2);
+            let j3 = j2 + 8;
+            let k3 = k2 - 8;
+            swap_pair(a, j3, k3);
+            let j4 = j3 + 8;
+            let k4 = k3 + 16;
+            swap_pair(a, j4, k4);
+            j += 1;
+        }
+        let jd = 2 * k + 8 + ip[k];
+        let kd = jd + 8;
+        swap_pair(a, jd, kd);
+        k += 1;
+    }
+}
+
+/// First-stage complex FFT butterfly matching `cft1st_128_sse2` at 0 ULP.
+pub fn cft1st_128(a: &mut [f32; 128]) {
+    let mut idx: usize = 0;
+    while idx < 16 {
+        let j = idx * 8;
+        let k2 = idx * 2;
+        let wk1r = RDFT_WK1R[k2];
+        let wk1i0 = RDFT_WK1I[k2];
+        let wk1i1 = RDFT_WK1I[k2 + 1];
+        let wk2r = RDFT_WK2R[k2];
+        let wk2i0 = RDFT_WK2I[k2];
+        let wk2i1 = RDFT_WK2I[k2 + 1];
+        let wk3r = RDFT_WK3R[k2];
+        let wk3i0 = RDFT_WK3I[k2];
+        let wk3i1 = RDFT_WK3I[k2 + 1];
+
+        let a0r = a[j];
+        let a0i = a[j + 1];
+        let a2r = a[j + 2];
+        let a2i = a[j + 3];
+        let a4r = a[j + 4];
+        let a4i = a[j + 5];
+        let a6r = a[j + 6];
+        let a6i = a[j + 7];
+
+        let x0r = add32(a0r, a2r);
+        let x0i = add32(a0i, a2i);
+        let x1r = sub32(a0r, a2r);
+        let x1i = sub32(a0i, a2i);
+        let x2r = add32(a4r, a6r);
+        let x2i = add32(a4i, a6i);
+        let x3r = sub32(a4r, a6r);
+        let x3i = sub32(a4i, a6i);
+
+        a[j] = add32(x0r, x2r);
+        a[j + 1] = add32(x0i, x2i);
+
+        let d0r = sub32(x0r, x2r);
+        let d0i = sub32(x0i, x2i);
+        let (o4r, o4i) = twiddle_mul_sse2(d0r, d0i, wk2r, wk2i0, wk2i1);
+        a[j + 4] = o4r;
+        a[j + 5] = o4i;
+
+        // x3s = [-x3i, x3r] (mul by K_SWAP_SIGN = [-1.0, 1.0])
+        let x3sr = mul32(-1.0_f32, x3i);
+        let x3si = mul32(1.0_f32, x3r);
+
+        let s1r = add32(x1r, x3sr);
+        let s1i = add32(x1i, x3si);
+        let (o2r, o2i) = twiddle_mul_sse2(s1r, s1i, wk1r, wk1i0, wk1i1);
+        a[j + 2] = o2r;
+        a[j + 3] = o2i;
+
+        let s2r = sub32(x1r, x3sr);
+        let s2i = sub32(x1i, x3si);
+        let (o6r, o6i) = twiddle_mul_sse2(s2r, s2i, wk3r, wk3i0, wk3i1);
+        a[j + 6] = o6r;
+        a[j + 7] = o6i;
+
+        idx += 1;
+    }
+}
+
+/// Modular complex FFT butterfly stage matching `cftmdl_128_sse2` at 0 ULP.
+pub fn cftmdl_128(a: &mut [f32; 128]) {
+    let wk1r_half: f32 = 0.707_106_769_f32;
+    let wk1r_neg: f32 = -0.707_106_769_f32;
+
+    // Blocks 0 (0..32) and 1 (32..64)
+    let mut b: usize = 0;
+    while b < 4 {
+        let j0 = b * 2;
+        // Block 0 (no twiddles)
+        let x0r = add32(a[j0], a[j0 + 8]);
+        let x0i = add32(a[j0 + 1], a[j0 + 9]);
+        let x1r = sub32(a[j0], a[j0 + 8]);
+        let x1i = sub32(a[j0 + 1], a[j0 + 9]);
+        let x2r = add32(a[j0 + 16], a[j0 + 24]);
+        let x2i = add32(a[j0 + 17], a[j0 + 25]);
+        let x3r = sub32(a[j0 + 16], a[j0 + 24]);
+        let x3i = sub32(a[j0 + 17], a[j0 + 25]);
+        let x3sr = mul32(-1.0_f32, x3i);
+        let x3si = mul32(1.0_f32, x3r);
+        a[j0] = add32(x0r, x2r);
+        a[j0 + 1] = add32(x0i, x2i);
+        a[j0 + 16] = sub32(x0r, x2r);
+        a[j0 + 17] = sub32(x0i, x2i);
+        a[j0 + 8] = add32(x1r, x3sr);
+        a[j0 + 9] = add32(x1i, x3si);
+        a[j0 + 24] = sub32(x1r, x3sr);
+        a[j0 + 25] = sub32(x1i, x3si);
+
+        // Block 1 (32..64, wk1r = 1/sqrt(2))
+        let k0 = j0 + 32;
+        let y0r = add32(a[k0], a[k0 + 8]);
+        let y0i = add32(a[k0 + 1], a[k0 + 9]);
+        let y1r = sub32(a[k0], a[k0 + 8]);
+        let y1i = sub32(a[k0 + 1], a[k0 + 9]);
+        let y2r = add32(a[k0 + 16], a[k0 + 24]);
+        let y2i = add32(a[k0 + 17], a[k0 + 25]);
+        let y3r = sub32(a[k0 + 16], a[k0 + 24]);
+        let y3i = sub32(a[k0 + 17], a[k0 + 25]);
+        let y3sr = mul32(-1.0_f32, y3i);
+        let y3si = mul32(1.0_f32, y3r);
+        let add_r = add32(y1r, y3sr);
+        let add_i = add32(y1i, y3si);
+        let sub_r = sub32(y1r, y3sr);
+        let sub_i = sub32(y1i, y3si);
+        a[k0] = add32(y0r, y2r);
+        a[k0 + 1] = add32(y0i, y2i);
+        a[k0 + 16] = neg32(sub32(y0i, y2i));
+        a[k0 + 17] = sub32(y0r, y2r);
+        a[k0 + 8] = mul32(wk1r_half, add32(add_r, mul32(-1.0_f32, add_i)));
+        a[k0 + 9] = mul32(wk1r_half, add32(add_r, mul32(1.0_f32, add_i)));
+        a[k0 + 24] = mul32(wk1r_neg, add32(sub_r, mul32(1.0_f32, sub_i)));
+        a[k0 + 25] = mul32(wk1r_half, add32(sub_r, mul32(-1.0_f32, sub_i)));
+
+        b += 1;
+    }
+
+    // Blocks 2 (64..96, twiddle idx 4) and 3 (96..128, twiddle idx 6)
+    let mut b2: usize = 0;
+    while b2 < 4 {
+        let j0 = 64 + b2 * 2;
+        let x0r = add32(a[j0], a[j0 + 8]);
+        let x0i = add32(a[j0 + 1], a[j0 + 9]);
+        let x1r = sub32(a[j0], a[j0 + 8]);
+        let x1i = sub32(a[j0 + 1], a[j0 + 9]);
+        let x2r = add32(a[j0 + 16], a[j0 + 24]);
+        let x2i = add32(a[j0 + 17], a[j0 + 25]);
+        let x3r = sub32(a[j0 + 16], a[j0 + 24]);
+        let x3i = sub32(a[j0 + 17], a[j0 + 25]);
+        let x3sr = mul32(-1.0_f32, x3i);
+        let x3si = mul32(1.0_f32, x3r);
+        let add_r = add32(x1r, x3sr);
+        let add_i = add32(x1i, x3si);
+        let sub_r = sub32(x1r, x3sr);
+        let sub_i = sub32(x1i, x3si);
+        a[j0] = add32(x0r, x2r);
+        a[j0 + 1] = add32(x0i, x2i);
+        let (o2r, o2i) = twiddle_mul_sse2(
+            sub32(x0r, x2r), sub32(x0i, x2i),
+            RDFT_WK2R[4], RDFT_WK2I[4], RDFT_WK2I[5],
+        );
+        a[j0 + 16] = o2r;
+        a[j0 + 17] = o2i;
+        let (o1r, o1i) = twiddle_mul_sse2(
+            add_r, add_i,
+            RDFT_WK1R[4], RDFT_WK1I[4], RDFT_WK1I[5],
+        );
+        a[j0 + 8] = o1r;
+        a[j0 + 9] = o1i;
+        let (o3r, o3i) = twiddle_mul_sse2(
+            sub_r, sub_i,
+            RDFT_WK3R[4], RDFT_WK3I[4], RDFT_WK3I[5],
+        );
+        a[j0 + 24] = o3r;
+        a[j0 + 25] = o3i;
+
+        let k0 = j0 + 32;
+        let y0r = add32(a[k0], a[k0 + 8]);
+        let y0i = add32(a[k0 + 1], a[k0 + 9]);
+        let y1r = sub32(a[k0], a[k0 + 8]);
+        let y1i = sub32(a[k0 + 1], a[k0 + 9]);
+        let y2r = add32(a[k0 + 16], a[k0 + 24]);
+        let y2i = add32(a[k0 + 17], a[k0 + 25]);
+        let y3r = sub32(a[k0 + 16], a[k0 + 24]);
+        let y3i = sub32(a[k0 + 17], a[k0 + 25]);
+        let y3sr = mul32(-1.0_f32, y3i);
+        let y3si = mul32(1.0_f32, y3r);
+        let yadd_r = add32(y1r, y3sr);
+        let yadd_i = add32(y1i, y3si);
+        let ysub_r = sub32(y1r, y3sr);
+        let ysub_i = sub32(y1i, y3si);
+        a[k0] = add32(y0r, y2r);
+        a[k0 + 1] = add32(y0i, y2i);
+        let (p2r, p2i) = twiddle_mul_sse2(
+            sub32(y0r, y2r), sub32(y0i, y2i),
+            RDFT_WK2R[6], RDFT_WK2I[6], RDFT_WK2I[7],
+        );
+        a[k0 + 16] = p2r;
+        a[k0 + 17] = p2i;
+        let (p1r, p1i) = twiddle_mul_sse2(
+            yadd_r, yadd_i,
+            RDFT_WK1R[6], RDFT_WK1I[6], RDFT_WK1I[7],
+        );
+        a[k0 + 8] = p1r;
+        a[k0 + 9] = p1i;
+        let (p3r, p3i) = twiddle_mul_sse2(
+            ysub_r, ysub_i,
+            RDFT_WK3R[6], RDFT_WK3I[6], RDFT_WK3I[7],
+        );
+        a[k0 + 24] = p3r;
+        a[k0 + 25] = p3i;
+
+        b2 += 1;
+    }
+}
+
+/// Final radix-4 pass of forward complex sub-transform.
+pub fn cftfsub_128_final(a: &mut [f32; 128]) {
+    let mut b: usize = 0;
+    while b < 16 {
+        let j = b * 2;
+        let j1 = j + 32;
+        let j2 = j + 64;
+        let j3 = j + 96;
+        let (r0r, r0i, r1r, r1i, r2r, r2i, r3r, r3i) = radix4_notw_fwd(
+            a[j], a[j + 1],
+            a[j1], a[j1 + 1],
+            a[j2], a[j2 + 1],
+            a[j3], a[j3 + 1],
+        );
+        a[j] = r0r;
+        a[j + 1] = r0i;
+        a[j1] = r1r;
+        a[j1 + 1] = r1i;
+        a[j2] = r2r;
+        a[j2 + 1] = r2i;
+        a[j3] = r3r;
+        a[j3 + 1] = r3i;
+        b += 1;
+    }
+}
+
+/// Final radix-4 pass of backward complex sub-transform.
+pub fn cftbsub_128_final(a: &mut [f32; 128]) {
+    let mut b: usize = 0;
+    while b < 16 {
+        let j = b * 2;
+        let j1 = j + 32;
+        let j2 = j + 64;
+        let j3 = j + 96;
+        let x0r = add32(a[j], a[j1]);
+        let x0i = sub32(neg32(a[j + 1]), a[j1 + 1]);
+        let x1r = sub32(a[j], a[j1]);
+        let x1i = add32(neg32(a[j + 1]), a[j1 + 1]);
+        let x2r = add32(a[j2], a[j3]);
+        let x2i = add32(a[j2 + 1], a[j3 + 1]);
+        let x3r = sub32(a[j2], a[j3]);
+        let x3i = sub32(a[j2 + 1], a[j3 + 1]);
+        a[j] = add32(x0r, x2r);
+        a[j + 1] = sub32(x0i, x2i);
+        a[j2] = sub32(x0r, x2r);
+        a[j2 + 1] = add32(x0i, x2i);
+        a[j1] = sub32(x1r, x3i);
+        a[j1 + 1] = sub32(x1i, x3r);
+        a[j3] = add32(x1r, x3i);
+        a[j3 + 1] = add32(x1i, x3r);
+        b += 1;
+    }
+}
+
+/// Real FFT forward post-processing (split-radix separation).
+pub fn rftfsub_128(a: &mut [f32; 128]) {
+    let mut j1: usize = 1;
+    while j1 < 32 {
+        let j2 = 2 * j1;
+        let k2 = 128 - j2;
+        let k1 = 32 - j1;
+        let wkr = sub32(0.5_f32, RDFT_W[32 + k1]);
+        let wki = RDFT_W[32 + j1];
+        let xr = sub32(a[j2], a[k2]);
+        let xi = add32(a[j2 + 1], a[k2 + 1]);
+        let yr = sub32(mul32(wkr, xr), mul32(wki, xi));
+        let yi = add32(mul32(wkr, xi), mul32(wki, xr));
+        a[j2] = sub32(a[j2], yr);
+        a[j2 + 1] = sub32(a[j2 + 1], yi);
+        a[k2] = add32(a[k2], yr);
+        a[k2 + 1] = sub32(a[k2 + 1], yi);
+        j1 += 1;
+    }
+}
+
+/// Real FFT backward pre-processing (split-radix recombination).
+pub fn rftbsub_128(a: &mut [f32; 128]) {
+    a[1] = neg32(a[1]);
+    let mut j1: usize = 1;
+    while j1 < 32 {
+        let j2 = 2 * j1;
+        let k2 = 128 - j2;
+        let k1 = 32 - j1;
+        let wkr = sub32(0.5_f32, RDFT_W[32 + k1]);
+        let wki = RDFT_W[32 + j1];
+        let xr = sub32(a[j2], a[k2]);
+        let xi = add32(a[j2 + 1], a[k2 + 1]);
+        let yr = add32(mul32(wkr, xr), mul32(wki, xi));
+        let yi = sub32(mul32(wkr, xi), mul32(wki, xr));
+        a[j2] = sub32(a[j2], yr);
+        a[j2 + 1] = sub32(yi, a[j2 + 1]);
+        a[k2] = add32(a[k2], yr);
+        a[k2 + 1] = sub32(yi, a[k2 + 1]);
+        j1 += 1;
+    }
+    a[65] = neg32(a[65]);
+}
+
+/// Forward 128-point real Ooura FFT in-place (0 ULP vs WebRTC SSE2).
+pub fn ooura_128_forward(a: &mut [f32; 128]) {
+    bitrv2_128(a);
+    cft1st_128(a);
+    cftmdl_128(a);
+    cftfsub_128_final(a);
+    rftfsub_128(a);
+    let xi = sub32(a[0], a[1]);
+    a[0] = add32(a[0], a[1]);
+    a[1] = xi;
+}
+
+/// Inverse 128-point real Ooura FFT in-place (0 ULP vs WebRTC SSE2).
+pub fn ooura_128_inverse(a: &mut [f32; 128]) {
+    a[1] = mul32(0.5_f32, sub32(a[0], a[1]));
+    a[0] = sub32(a[0], a[1]);
+    rftbsub_128(a);
+    bitrv2_128(a);
+    cft1st_128(a);
+    cftmdl_128(a);
+    cftbsub_128_final(a);
+}
+
+#[test]
+fn ooura_fft_smoke()
+    panics_only_if { ⊤ }
+{
+    let mut a = [0.0_f32; 128];
+    a[0] = 1.0_f32;
+    ooura_128_forward(&mut a);
+    assert!(a[0] == 1.0_f32);
+    assert!(a[1] == 1.0_f32);
+    assert!(a[2] == 1.0_f32);
+    ooura_128_inverse(&mut a);
+    assert!(a[0] == 64.0_f32);
+}

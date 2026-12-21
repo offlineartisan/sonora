@@ -1,0 +1,10 @@
+pub from Rattle.dsp_core.specs use clane_f32, lane_f32
+from RattleIeee.Arithmetic use add, mul
+from RattleIeee.Float use Float, binary32
+
+abbrev pub power_bin32_spec : Float → Float → Float
+power_bin32_spec re im = add binary32 (mul binary32 re re) (mul binary32 im im)
+
+abbrev pub twiddle_lane_spec : Float → Float → Float → Float → Float
+twiddle_lane_spec x x_swap wkr wki =
+    add binary32 (mul binary32 wkr x) (mul binary32 wki x_swap)

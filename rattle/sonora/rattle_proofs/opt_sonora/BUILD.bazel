@@ -1,0 +1,19 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "opt_sonora",
+    visibility = ["//sonora:__subpackages__"],
+    deps = [
+        "//dsp_core",
+        "//sonora/aec3_fir",
+        "//sonora/ooura_fft",
+        "//sonora/wiener_ns",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "opt_sonora_test",
+    size = "small",
+    crate = ":opt_sonora",
+)

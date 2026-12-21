@@ -1,0 +1,37 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.aec3_fir.crate.given use
+    adapt_partition-given, apply_filter_partition-given,
+    compute_freq_response_partition-given, linear_echo_power_65-given, power_spectrum_65-given
+from RattleGenerated.Prelude use ◌-◌, ◌≤◌
+
+abbrev pub apply_filter_partition {𝓁} : apply_filter_partition-given {𝓁, _}
+apply_filter_partition = record {
+  loop-k = λ now. now.k ≤ 64;
+  loop-k-measure = λ now. 64 - now.k;
+}
+
+abbrev pub adapt_partition {𝓁} : adapt_partition-given {𝓁, _}
+adapt_partition = record {
+  loop-k = λ now. now.k ≤ 64;
+  loop-k-measure = λ now. 64 - now.k;
+}
+
+abbrev pub compute_freq_response_partition {𝓁} : compute_freq_response_partition-given {𝓁, _}
+compute_freq_response_partition = record {
+  loop-k = λ now. now.k ≤ 65;
+  loop-k-measure = λ now. 65 - now.k;
+}
+
+abbrev pub power_spectrum_65 {𝓁} : power_spectrum_65-given {𝓁, _}
+power_spectrum_65 = record {
+  loop-k = λ now. now.k ≤ 65;
+  loop-k-measure = λ now. 65 - now.k;
+}
+
+abbrev pub linear_echo_power_65 {𝓁} : linear_echo_power_65-given {𝓁, _}
+linear_echo_power_65 = record {
+  loop-k = λ now. now.k ≤ 65;
+  loop-k-measure = λ now. 65 - now.k;
+}

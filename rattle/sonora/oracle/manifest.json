@@ -1,0 +1,12 @@
+{
+  "slug": "sonora",
+  "upstream_repo": "https://github.com/dignifiedquire/sonora",
+  "upstream_commit": "6f6aaa807d4f35a68ccee6e646254d2b85c11698",
+  "license": "BSD-3-Clause",
+  "cases": [
+    {"name": "ooura_128", "kind": "real_fft_128", "frames": 64, "n": 128},
+    {"name": "apm_aec3_ns_200f", "kind": "apm_16khz_mono", "frames": 200, "frame_len": 160},
+    {"name": "apm_silence_32f", "kind": "apm_16khz_mono", "frames": 32, "frame_len": 160},
+    {"name": "apm_impulse_32f", "kind": "apm_16khz_mono", "frames": 32, "frame_len": 160}
+  ]
+}

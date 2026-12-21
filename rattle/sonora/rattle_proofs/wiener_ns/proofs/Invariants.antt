@@ -1,0 +1,35 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.wiener_ns.crate.given use
+    compute_magnitude_spectrum_129-given, compute_snr_129-given, wiener_apply_gain_129-given,
+    wiener_filter_update-given
+from RattleGenerated.Prelude use ◌-◌, ◌≤◌
+
+abbrev pub wiener_filter_update {𝓁} : wiener_filter_update-given {𝓁, _}
+wiener_filter_update = record {
+  loop-i = λ now. now.i ≤ 129;
+  loop-i-measure = λ now. 129 - now.i;
+  loop-j = λ now. now.j ≤ 129;
+  loop-j-measure = λ now. 129 - now.j;
+  loop-k = λ now. now.k ≤ 129;
+  loop-k-measure = λ now. 129 - now.k;
+}
+
+abbrev pub wiener_apply_gain_129 {𝓁} : wiener_apply_gain_129-given {𝓁, _}
+wiener_apply_gain_129 = record {
+  loop-i = λ now. now.i ≤ 129;
+  loop-i-measure = λ now. 129 - now.i;
+}
+
+abbrev pub compute_snr_129 {𝓁} : compute_snr_129-given {𝓁, _}
+compute_snr_129 = record {
+  loop-i = λ now. now.i ≤ 129;
+  loop-i-measure = λ now. 129 - now.i;
+}
+
+abbrev pub compute_magnitude_spectrum_129 {𝓁} : compute_magnitude_spectrum_129-given {𝓁, _}
+compute_magnitude_spectrum_129 = record {
+  loop-i = λ now. (1 ≤ now.i) × (now.i ≤ 128);
+  loop-i-measure = λ now. 128 - now.i;
+}

@@ -1,0 +1,1316 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Roofline-optimized `#![total]` AVX2 `f32x8` kernels for `sonora` (0 ULP vs oracle):
+//! 1. `opt_ooura_128_forward` / `opt_ooura_128_inverse`:
+//!    - Fully unrolled 28-pair `bitrv2_128` (0 loops, 0 branches)
+//!    - 8-wide `f32x8` `cft1st_128` (4 butterflies/iter, 2-step AVX2 transpose)
+//!    - 8-wide contiguous `f32x8` `cftmdl_128` (0 gather/scatter, 0 loops)
+//!    - 8-wide contiguous `f32x8` `cftfsub_128_final` / `cftbsub_128_final`
+//!    - 8-wide `f32x8` `rftfsub_128` / `rftbsub_128` with precomputed `RFT_WKR`/`RFT_WKI` LUTs
+//! 2. AEC3 Partitioned Adaptive FIR (`f32x8` + loop-interchanged zero-spill register-pinned accumulators):
+//!    - `opt_apply_filter_mono_ring`: single FFI cross across all partitions, 0 reloads of `s`
+//!    - `opt_adapt_partitions_mono_ring`: single FFI cross across all partitions, `g` register-hoisted
+//!    - `opt_compute_freq_response_mono`: single FFI cross, fused `f32x8` power + max
+//!    - `opt_power_spectrum_65`, `opt_linear_echo_power_65`
+//! 3. Wiener Noise Suppression (`f32x8`):
+//!    - `opt_wiener_filter_update`, `opt_wiener_apply_gain_129`, `opt_compute_snr_129`,
+//!      `opt_compute_magnitude_spectrum_129`
+
+use core::num::MaybeNan;
+use core::ops::{Add, Mul, Neg, Sub};
+use core::simd::num::{SimdFloat, StdFloat};
+use core::simd::prelude::*;
+
+use ooura_fft::{
+    RDFT_W, RDFT_WK1I, RDFT_WK1R, RDFT_WK2I, RDFT_WK2R, RDFT_WK3I, RDFT_WK3R, add32, mul32, neg32,
+    sub32,
+};
+use wiener_ns::{SHORT_STARTUP_PHASE_BLOCKS, clamp_unit_01, clamp_wiener_gain, mn, to_f32};
+
+type Num = MaybeNan<f32>;
+
+// ============================================================================
+// Proved f32x8 SIMD Building Blocks (Exact Lane-by-Lane Regime B Specs)
+// ============================================================================
+
+/// Exact lane-by-lane power spectrum `re^2 + im^2` (non-FMA IEEE-754).
+#[inline(always)]
+pub fn power_bin_f32x8(re: f32x8, im: f32x8) -> f32x8
+    ensures {
+        (l : ℕ) → l < 8 →
+            specs.clane_f32 result l
+            ≡ specs.power_bin32_spec (specs.lane_f32 re l) (specs.lane_f32 im l)
+    }
+{
+    re * re + im * im
+}
+
+/// Exact lane-by-lane SSE2-order twiddle multiply `wkr * x + wki * x_swap`.
+#[inline(always)]
+pub fn twiddle_mul_f32x8(x: f32x8, x_swap: f32x8, wkr: f32x8, wki: f32x8) -> f32x8
+    ensures {
+        (l : ℕ) → l < 8 →
+            specs.clane_f32 result l
+            ≡ specs.twiddle_lane_spec
+                (specs.lane_f32 x l)
+                (specs.lane_f32 x_swap l)
+                (specs.lane_f32 wkr l)
+                (specs.lane_f32 wki l)
+    }
+{
+    wkr * x + wki * x_swap
+}
+
+// ============================================================================
+// 1. Roofline-Optimized AVX2 f32x8 Ooura 128-pt Real FFT (0 ULP vs SSE2)
+// ============================================================================
+
+const SWAP_SIGN_8: [f32; 8] = [-1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0];
+const CONJ_SIGN_8: [f32; 8] = [1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0];
+const WK1R_S2_8: [f32; 8] = [
+    -0.707_106_769, 0.707_106_769, -0.707_106_769, 0.707_106_769,
+    -0.707_106_769, 0.707_106_769, -0.707_106_769, 0.707_106_769,
+];
+
+/// Bit-reversed permuted twiddle tables for fused `bitrv2_128 + cft1st_128`:
+/// Group order: `[0,8,4,12], [2,10,6,14], [1,9,5,13], [3,11,7,15]`.
+const PERM_WK1R: [f32; 32] = [
+    1.0, 1.0, 0.995_184_72, 0.995_184_72,
+    0.980_785_251, 0.980_785_251, 0.956_940_353, 0.956_940_353,
+    0.923_879_564, 0.923_879_564, 0.881_921_291, 0.881_921_291,
+    0.831_469_595, 0.831_469_595, 0.773_010_433, 0.773_010_433,
+    0.707_106_769, 0.707_106_769, 0.634_393_334, 0.634_393_334,
+    0.555_570_245, 0.555_570_245, 0.471_396_744, 0.471_396_744,
+    0.382_683_456, 0.382_683_456, 0.290_284_663, 0.290_284_663,
+    0.195_090_324, 0.195_090_324, 0.098_017_141, 0.098_017_141,
+];
+const PERM_WK2R: [f32; 32] = [
+    1.0, 1.0, 0.980_785_251, 0.980_785_251,
+    0.923_879_564, 0.923_879_564, 0.831_469_595, 0.831_469_595,
+    0.707_106_769, 0.707_106_769, 0.555_570_245, 0.555_570_245,
+    0.382_683_456, 0.382_683_456, 0.195_090_324, 0.195_090_324,
+    -0.0, -0.0, -0.195_090_324, -0.195_090_324,
+    -0.382_683_456, -0.382_683_456, -0.555_570_245, -0.555_570_245,
+    -0.707_106_769, -0.707_106_769, -0.831_469_595, -0.831_469_595,
+    -0.923_879_564, -0.923_879_564, -0.980_785_251, -0.980_785_251,
+];
+const PERM_WK3R: [f32; 32] = [
+    1.0, 1.0, 0.956_940_353, 0.956_940_353,
+    0.831_469_536, 0.831_469_536, 0.634_393_334, 0.634_393_334,
+    0.382_683_456, 0.382_683_456, 0.098_017_156, 0.098_017_156,
+    -0.195_090_353, -0.195_090_353, -0.471_396_863, -0.471_396_863,
+    -0.707_106_769, -0.707_106_769, -0.881_921_172, -0.881_921_172,
+    -0.980_785_251, -0.980_785_251, -0.995_184_72, -0.995_184_72,
+    -0.923_879_564, -0.923_879_564, -0.773_010_492, -0.773_010_492,
+    -0.555_570_245, -0.555_570_245, -0.290_284_693, -0.290_284_693,
+];
+const PERM_WK1I: [f32; 32] = [
+    -0.0, 0.0, -0.098_017_141, 0.098_017_141,
+    -0.195_090_324, 0.195_090_324, -0.290_284_663, 0.290_284_663,
+    -0.382_683_456, 0.382_683_456, -0.471_396_744, 0.471_396_744,
+    -0.555_570_245, 0.555_570_245, -0.634_393_334, 0.634_393_334,
+    -0.707_106_769, 0.707_106_769, -0.773_010_433, 0.773_010_433,
+    -0.831_469_595, 0.831_469_595, -0.881_921_291, 0.881_921_291,
+    -0.923_879_564, 0.923_879_564, -0.956_940_353, 0.956_940_353,
+    -0.980_785_251, 0.980_785_251, -0.995_184_72, 0.995_184_72,
+];
+const PERM_WK2I: [f32; 32] = [
+    -0.0, 0.0, -0.195_090_324, 0.195_090_324,
+    -0.382_683_456, 0.382_683_456, -0.555_570_245, 0.555_570_245,
+    -0.707_106_769, 0.707_106_769, -0.831_469_595, 0.831_469_595,
+    -0.923_879_564, 0.923_879_564, -0.980_785_251, 0.980_785_251,
+    -1.0, 1.0, -0.980_785_251, 0.980_785_251,
+    -0.923_879_564, 0.923_879_564, -0.831_469_595, 0.831_469_595,
+    -0.707_106_769, 0.707_106_769, -0.555_570_245, 0.555_570_245,
+    -0.382_683_456, 0.382_683_456, -0.195_090_324, 0.195_090_324,
+];
+const PERM_WK3I: [f32; 32] = [
+    -0.0, 0.0, -0.290_284_693, 0.290_284_693,
+    -0.555_570_245, 0.555_570_245, -0.773_010_492, 0.773_010_492,
+    -0.923_879_564, 0.923_879_564, -0.995_184_72, 0.995_184_72,
+    -0.980_785_251, 0.980_785_251, -0.881_921_172, 0.881_921_172,
+    -0.707_106_769, 0.707_106_769, -0.471_396_863, 0.471_396_863,
+    -0.195_090_353, 0.195_090_353, 0.098_017_156, -0.098_017_156,
+    0.382_683_456, -0.382_683_456, 0.634_393_334, -0.634_393_334,
+    0.831_469_536, -0.831_469_536, 0.956_940_353, -0.956_940_353,
+];
+
+/// Pre-splatted `cftmdl_128` block 2 & block 3 twiddle vectors (eliminates elementwise build).
+const MDL_B2_WK1R: [f32; 8] = [0.923_879_564; 8];
+const MDL_B2_WK1I: [f32; 8] = [
+    -0.382_683_456, 0.382_683_456, -0.382_683_456, 0.382_683_456,
+    -0.382_683_456, 0.382_683_456, -0.382_683_456, 0.382_683_456,
+];
+const MDL_B2_WK2R: [f32; 8] = [0.707_106_769; 8];
+const MDL_B2_WK2I: [f32; 8] = [
+    -0.707_106_769, 0.707_106_769, -0.707_106_769, 0.707_106_769,
+    -0.707_106_769, 0.707_106_769, -0.707_106_769, 0.707_106_769,
+];
+const MDL_B2_WK3R: [f32; 8] = [0.382_683_456; 8];
+const MDL_B2_WK3I: [f32; 8] = [
+    -0.923_879_564, 0.923_879_564, -0.923_879_564, 0.923_879_564,
+    -0.923_879_564, 0.923_879_564, -0.923_879_564, 0.923_879_564,
+];
+const MDL_B3_WK1R: [f32; 8] = [0.382_683_456; 8];
+const MDL_B3_WK1I: [f32; 8] = [
+    -0.923_879_564, 0.923_879_564, -0.923_879_564, 0.923_879_564,
+    -0.923_879_564, 0.923_879_564, -0.923_879_564, 0.923_879_564,
+];
+const MDL_B3_WK2R: [f32; 8] = [-0.707_106_769; 8];
+const MDL_B3_WK2I: [f32; 8] = [
+    -0.707_106_769, 0.707_106_769, -0.707_106_769, 0.707_106_769,
+    -0.707_106_769, 0.707_106_769, -0.707_106_769, 0.707_106_769,
+];
+const MDL_B3_WK3R: [f32; 8] = [-0.923_879_564; 8];
+const MDL_B3_WK3I: [f32; 8] = [
+    0.382_683_456, -0.382_683_456, 0.382_683_456, -0.382_683_456,
+    0.382_683_456, -0.382_683_456, 0.382_683_456, -0.382_683_456,
+];
+
+/// Precomputed `0.5 - RDFT_W[32 + (32 - j1)]` for `j1 = 0..32` (exact IEEE-754 `f32`).
+const RFT_WKR: [f32; 32] = [
+    0.0,
+    0.5 - 0.024_533_838,
+    0.5 - 0.049_008_57,
+    0.5 - 0.073_365_234,
+    0.5 - 0.097_545_16,
+    0.5 - 0.121_490_1,
+    0.5 - 0.145_142_33,
+    0.5 - 0.168_444_93,
+    0.5 - 0.191_341_73,
+    0.5 - 0.213_777_54,
+    0.5 - 0.235_698_37,
+    0.5 - 0.257_051_38,
+    0.5 - 0.277_785_12,
+    0.5 - 0.297_849_66,
+    0.5 - 0.317_196_67,
+    0.5 - 0.335_779_5,
+    0.5 - 0.353_553_38,
+    0.5 - 0.370_475_6,
+    0.5 - 0.386_505_22,
+    0.5 - 0.401_603_76,
+    0.5 - 0.415_734_8,
+    0.5 - 0.428_864_3,
+    0.5 - 0.440_960_65,
+    0.5 - 0.451_994_63,
+    0.5 - 0.461_939_78,
+    0.5 - 0.470_772_03,
+    0.5 - 0.478_470_18,
+    0.5 - 0.485_015_63,
+    0.5 - 0.490_392_63,
+    0.5 - 0.494_588_26,
+    0.5 - 0.497_592_36,
+    0.5 - 0.499_397_72,
+];
+
+/// Precomputed `RDFT_W[32 + j1]` for `j1 = 0..32`.
+const RFT_WKI: [f32; 32] = [
+    0.707_106_77,
+    0.499_397_72,
+    0.497_592_36,
+    0.494_588_26,
+    0.490_392_63,
+    0.485_015_63,
+    0.478_470_18,
+    0.470_772_03,
+    0.461_939_78,
+    0.451_994_63,
+    0.440_960_65,
+    0.428_864_3,
+    0.415_734_8,
+    0.401_603_76,
+    0.386_505_22,
+    0.370_475_6,
+    0.353_553_38,
+    0.335_779_5,
+    0.317_196_67,
+    0.297_849_66,
+    0.277_785_12,
+    0.257_051_38,
+    0.235_698_37,
+    0.213_777_54,
+    0.191_341_73,
+    0.168_444_93,
+    0.145_142_33,
+    0.121_490_1,
+    0.097_545_16,
+    0.073_365_234,
+    0.049_008_57,
+    0.024_533_838,
+];
+
+/// Core 4-butterfly `f32x8` radix-4 step taking bit-reversed contiguous inputs directly
+/// (eliminates both `bitrv2_128` AND the input 4x4 transpose!).
+/// Returns `(w0, w1, w2, w3)` ordered for destination slots `(0, 64, 32, 96) + slot_off`.
+#[inline(always)]
+fn cft1st_group_x8(
+    a01: f32x8,
+    a23: f32x8,
+    a45: f32x8,
+    a67: f32x8,
+    tw_off: usize,
+) -> (f32x8, f32x8, f32x8, f32x8)
+    requires { tw_off + 8 ≤ 32 }
+{
+    let swap_sign = f32x8::from_array(SWAP_SIGN_8);
+    let wk1r = f32x8::from_slice(&PERM_WK1R[tw_off..tw_off + 8]);
+    let wk1i = f32x8::from_slice(&PERM_WK1I[tw_off..tw_off + 8]);
+    let wk2r = f32x8::from_slice(&PERM_WK2R[tw_off..tw_off + 8]);
+    let wk2i = f32x8::from_slice(&PERM_WK2I[tw_off..tw_off + 8]);
+    let wk3r = f32x8::from_slice(&PERM_WK3R[tw_off..tw_off + 8]);
+    let wk3i = f32x8::from_slice(&PERM_WK3I[tw_off..tw_off + 8]);
+
+    let x0 = a01 + a23;
+    let x1 = a01 - a23;
+    let x2 = a45 + a67;
+    let x3 = a45 - a67;
+
+    let o01 = x0 + x2;
+    let d0 = x0 - x2;
+    let d0w = d0.swizzle([1, 0, 3, 2, 5, 4, 7, 6]);
+    let o45 = twiddle_mul_f32x8(d0, d0w, wk2r, wk2i);
+
+    let x3w = x3.swizzle([1, 0, 3, 2, 5, 4, 7, 6]);
+    let x3s = swap_sign * x3w;
+
+    let s1 = x1 + x3s;
+    let s1w = s1.swizzle([1, 0, 3, 2, 5, 4, 7, 6]);
+    let o23 = twiddle_mul_f32x8(s1, s1w, wk1r, wk1i);
+
+    let s2 = x1 - x3s;
+    let s2w = s2.swizzle([1, 0, 3, 2, 5, 4, 7, 6]);
+    let o67 = twiddle_mul_f32x8(s2, s2w, wk3r, wk3i);
+
+    // 4x4 output transpose of complex pairs into individual butterflies
+    let u01_lo = o01.shuffle(o23, [0, 1, 8, 9, 2, 3, 10, 11]);
+    let u01_hi = o01.shuffle(o23, [4, 5, 12, 13, 6, 7, 14, 15]);
+    let u45_lo = o45.shuffle(o67, [0, 1, 8, 9, 2, 3, 10, 11]);
+    let u45_hi = o45.shuffle(o67, [4, 5, 12, 13, 6, 7, 14, 15]);
+
+    let w0 = u01_lo.shuffle(u45_lo, [0, 1, 2, 3, 8, 9, 10, 11]);
+    let w1 = u01_lo.shuffle(u45_lo, [4, 5, 6, 7, 12, 13, 14, 15]);
+    let w2 = u01_hi.shuffle(u45_hi, [0, 1, 2, 3, 8, 9, 10, 11]);
+    let w3 = u01_hi.shuffle(u45_hi, [4, 5, 6, 7, 12, 13, 14, 15]);
+    (w0, w1, w2, w3)
+}
+
+/// Fused `bitrv2_128 + cft1st_128` using contiguous `f32x8` loads (0 bit-reversal swaps, 0 input transposes!).
+#[inline(always)]
+fn opt_bitrv2_cft1st_128(a: &mut [f32; 128]) {
+    // Group 0 (in-place): bs = [0, 8, 4, 12] -> slots [0, 64, 32, 96]
+    {
+        let (w0, w1, w2, w3) = cft1st_group_x8(
+            f32x8::from_slice(&a[0..8]),
+            f32x8::from_slice(&a[64..72]),
+            f32x8::from_slice(&a[32..40]),
+            f32x8::from_slice(&a[96..104]),
+            0,
+        );
+        w0.copy_to_slice(&mut a[0..8]);
+        w1.copy_to_slice(&mut a[64..72]);
+        w2.copy_to_slice(&mut a[32..40]);
+        w3.copy_to_slice(&mut a[96..104]);
+    }
+    // Group 3 (in-place): bs = [3, 11, 7, 15] -> slots [24, 88, 56, 120]
+    {
+        let (w0, w1, w2, w3) = cft1st_group_x8(
+            f32x8::from_slice(&a[24..32]),
+            f32x8::from_slice(&a[88..96]),
+            f32x8::from_slice(&a[56..64]),
+            f32x8::from_slice(&a[120..128]),
+            24,
+        );
+        w0.copy_to_slice(&mut a[24..32]);
+        w1.copy_to_slice(&mut a[88..96]);
+        w2.copy_to_slice(&mut a[56..64]);
+        w3.copy_to_slice(&mut a[120..128]);
+    }
+    // Groups 1 & 2 swap slots [8, 40, 72, 104] <-> [16, 48, 80, 112]
+    {
+        let (g1_0, g1_1, g1_2, g1_3) = cft1st_group_x8(
+            f32x8::from_slice(&a[8..16]),
+            f32x8::from_slice(&a[72..80]),
+            f32x8::from_slice(&a[40..48]),
+            f32x8::from_slice(&a[104..112]),
+            8,
+        );
+        let g2_a01 = f32x8::from_slice(&a[16..24]);
+        let g2_a23 = f32x8::from_slice(&a[80..88]);
+        let g2_a45 = f32x8::from_slice(&a[48..56]);
+        let g2_a67 = f32x8::from_slice(&a[112..120]);
+
+        g1_0.copy_to_slice(&mut a[16..24]);
+        g1_1.copy_to_slice(&mut a[80..88]);
+        g1_2.copy_to_slice(&mut a[48..56]);
+        g1_3.copy_to_slice(&mut a[112..120]);
+
+        let (g2_0, g2_1, g2_2, g2_3) = cft1st_group_x8(g2_a01, g2_a23, g2_a45, g2_a67, 16);
+        g2_0.copy_to_slice(&mut a[8..16]);
+        g2_1.copy_to_slice(&mut a[72..80]);
+        g2_2.copy_to_slice(&mut a[40..48]);
+        g2_3.copy_to_slice(&mut a[104..112]);
+    }
+}
+
+/// 8-wide contiguous AVX2 `f32x8` modular butterfly stage — Blocks 0 & 1 (0..64).
+#[inline(always)]
+fn opt_cftmdl_128_lo(a: &mut [f32; 128]) {
+    let swap_sign = f32x8::from_array(SWAP_SIGN_8);
+
+    // Block 0 (0..32): no twiddles
+    {
+        let a0 = f32x8::from_slice(&a[0..8]);
+        let a1 = f32x8::from_slice(&a[8..16]);
+        let a2 = f32x8::from_slice(&a[16..24]);
+        let a3 = f32x8::from_slice(&a[24..32]);
+        let x0 = a0 + a1;
+        let x1 = a0 - a1;
+        let x2 = a2 + a3;
+        let x3 = a2 - a3;
+        let x3s = swap_sign * x3.swizzle([1, 0, 3, 2, 5, 4, 7, 6]);
+        (x0 + x2).copy_to_slice(&mut a[0..8]);
+        (x1 + x3s).copy_to_slice(&mut a[8..16]);
+        (x0 - x2).copy_to_slice(&mut a[16..24]);
+        (x1 - x3s).copy_to_slice(&mut a[24..32]);
+    }
+
+    // Block 1 (32..64): wk1r = 0.707_106_769
+    {
+        let w = f32x8::splat(0.707_106_769_f32);
+        let ws2 = f32x8::from_array(WK1R_S2_8);
+        let a0 = f32x8::from_slice(&a[32..40]);
+        let a1 = f32x8::from_slice(&a[40..48]);
+        let a2 = f32x8::from_slice(&a[48..56]);
+        let a3 = f32x8::from_slice(&a[56..64]);
+        let x0 = a0 + a1;
+        let x1 = a0 - a1;
+        let x2 = a2 + a3;
+        let x3 = a2 - a3;
+        let x3s = swap_sign * x3.swizzle([1, 0, 3, 2, 5, 4, 7, 6]);
+
+        (x0 + x2).copy_to_slice(&mut a[32..40]);
+        let d0 = x0 - x2;
+        (swap_sign * d0.swizzle([1, 0, 3, 2, 5, 4, 7, 6])).copy_to_slice(&mut a[48..56]);
+
+        let s1 = x1 + x3s;
+        let s1_r = s1.swizzle([0, 0, 2, 2, 4, 4, 6, 6]);
+        let s1_i = s1.swizzle([1, 1, 3, 3, 5, 5, 7, 7]);
+        (w * (s1_r + swap_sign * s1_i)).copy_to_slice(&mut a[40..48]);
+
+        let s2 = x1 - x3s;
+        let s2_r = s2.swizzle([0, 0, 2, 2, 4, 4, 6, 6]);
+        let s2_i = s2.swizzle([1, 1, 3, 3, 5, 5, 7, 7]);
+        let t2 = s2_r + swap_sign * s2_i;
+        (ws2 * t2.swizzle([1, 0, 3, 2, 5, 4, 7, 6])).copy_to_slice(&mut a[56..64]);
+    }
+}
+
+/// 8-wide contiguous AVX2 `f32x8` modular butterfly stage — Blocks 2 & 3 (64..128).
+#[inline(always)]
+fn opt_cftmdl_128_hi(a: &mut [f32; 128]) {
+    let swap_sign = f32x8::from_array(SWAP_SIGN_8);
+
+    // Block 2 (64..96): twiddle index 4
+    {
+        let wk1r = f32x8::from_array(MDL_B2_WK1R);
+        let wk1i = f32x8::from_array(MDL_B2_WK1I);
+        let wk2r = f32x8::from_array(MDL_B2_WK2R);
+        let wk2i = f32x8::from_array(MDL_B2_WK2I);
+        let wk3r = f32x8::from_array(MDL_B2_WK3R);
+        let wk3i = f32x8::from_array(MDL_B2_WK3I);
+
+        let a0 = f32x8::from_slice(&a[64..72]);
+        let a1 = f32x8::from_slice(&a[72..80]);
+        let a2 = f32x8::from_slice(&a[80..88]);
+        let a3 = f32x8::from_slice(&a[88..96]);
+        let x0 = a0 + a1;
+        let x1 = a0 - a1;
+        let x2 = a2 + a3;
+        let x3 = a2 - a3;
+        let x3s = swap_sign * x3.swizzle([1, 0, 3, 2, 5, 4, 7, 6]);
+
+        (x0 + x2).copy_to_slice(&mut a[64..72]);
+        let d0 = x0 - x2;
+        twiddle_mul_f32x8(d0, d0.swizzle([1, 0, 3, 2, 5, 4, 7, 6]), wk2r, wk2i)
+            .copy_to_slice(&mut a[80..88]);
+        let s1 = x1 + x3s;
+        twiddle_mul_f32x8(s1, s1.swizzle([1, 0, 3, 2, 5, 4, 7, 6]), wk1r, wk1i)
+            .copy_to_slice(&mut a[72..80]);
+        let s2 = x1 - x3s;
+        twiddle_mul_f32x8(s2, s2.swizzle([1, 0, 3, 2, 5, 4, 7, 6]), wk3r, wk3i)
+            .copy_to_slice(&mut a[88..96]);
+    }
+
+    // Block 3 (96..128): twiddle index 6
+    {
+        let wk1r = f32x8::from_array(MDL_B3_WK1R);
+        let wk1i = f32x8::from_array(MDL_B3_WK1I);
+        let wk2r = f32x8::from_array(MDL_B3_WK2R);
+        let wk2i = f32x8::from_array(MDL_B3_WK2I);
+        let wk3r = f32x8::from_array(MDL_B3_WK3R);
+        let wk3i = f32x8::from_array(MDL_B3_WK3I);
+
+        let a0 = f32x8::from_slice(&a[96..104]);
+        let a1 = f32x8::from_slice(&a[104..112]);
+        let a2 = f32x8::from_slice(&a[112..120]);
+        let a3 = f32x8::from_slice(&a[120..128]);
+        let x0 = a0 + a1;
+        let x1 = a0 - a1;
+        let x2 = a2 + a3;
+        let x3 = a2 - a3;
+        let x3s = swap_sign * x3.swizzle([1, 0, 3, 2, 5, 4, 7, 6]);
+
+        (x0 + x2).copy_to_slice(&mut a[96..104]);
+        let d0 = x0 - x2;
+        twiddle_mul_f32x8(d0, d0.swizzle([1, 0, 3, 2, 5, 4, 7, 6]), wk2r, wk2i)
+            .copy_to_slice(&mut a[112..120]);
+        let s1 = x1 + x3s;
+        twiddle_mul_f32x8(s1, s1.swizzle([1, 0, 3, 2, 5, 4, 7, 6]), wk1r, wk1i)
+            .copy_to_slice(&mut a[104..112]);
+        let s2 = x1 - x3s;
+        twiddle_mul_f32x8(s2, s2.swizzle([1, 0, 3, 2, 5, 4, 7, 6]), wk3r, wk3i)
+            .copy_to_slice(&mut a[120..128]);
+    }
+}
+
+/// 8-wide contiguous AVX2 `f32x8` modular butterfly stage (0 gather/scatter, 0 loops).
+#[inline(always)]
+fn opt_cftmdl_128(a: &mut [f32; 128]) {
+    opt_cftmdl_128_lo(a);
+    opt_cftmdl_128_hi(a);
+}
+
+/// 8-wide AVX2 `f32x8` final radix-4 pass (forward).
+#[inline(always)]
+fn opt_cftfsub_128_final(a: &mut [f32; 128]) {
+    let swap_sign = f32x8::from_array(SWAP_SIGN_8);
+    let mut blk: usize = 0;
+    while blk < 4 {
+        let j = blk * 8;
+        let a0 = f32x8::from_slice(&a[j..j + 8]);
+        let a1 = f32x8::from_slice(&a[j + 32..j + 40]);
+        let a2 = f32x8::from_slice(&a[j + 64..j + 72]);
+        let a3 = f32x8::from_slice(&a[j + 96..j + 104]);
+        let x0 = a0 + a1;
+        let x1 = a0 - a1;
+        let x2 = a2 + a3;
+        let x3 = a2 - a3;
+        let x3s = swap_sign * x3.swizzle([1, 0, 3, 2, 5, 4, 7, 6]);
+        (x0 + x2).copy_to_slice(&mut a[j..j + 8]);
+        (x1 + x3s).copy_to_slice(&mut a[j + 32..j + 40]);
+        (x0 - x2).copy_to_slice(&mut a[j + 64..j + 72]);
+        (x1 - x3s).copy_to_slice(&mut a[j + 96..j + 104]);
+        blk += 1;
+    }
+}
+
+/// 8-wide AVX2 `f32x8` final radix-4 pass (backward).
+#[inline(always)]
+fn opt_cftbsub_128_final(a: &mut [f32; 128]) {
+    let conj = f32x8::from_array(CONJ_SIGN_8);
+    let mut blk: usize = 0;
+    while blk < 4 {
+        let j = blk * 8;
+        let a0 = f32x8::from_slice(&a[j..j + 8]) * conj;
+        let a1 = f32x8::from_slice(&a[j + 32..j + 40]) * conj;
+        let a2 = f32x8::from_slice(&a[j + 64..j + 72]);
+        let a3 = f32x8::from_slice(&a[j + 96..j + 104]);
+        let x0 = a0 + a1;
+        let x1 = a0 - a1;
+        let x2c = (a2 + a3) * conj;
+        let x3w = (a2 - a3).swizzle([1, 0, 3, 2, 5, 4, 7, 6]);
+        (x0 + x2c).copy_to_slice(&mut a[j..j + 8]);
+        (x1 - x3w).copy_to_slice(&mut a[j + 32..j + 40]);
+        (x0 - x2c).copy_to_slice(&mut a[j + 64..j + 72]);
+        (x1 + x3w).copy_to_slice(&mut a[j + 96..j + 104]);
+        blk += 1;
+    }
+}
+
+/// 8-wide AVX2 `f32x8` real FFT forward post-processing (precomputed `RFT_WKR`/`RFT_WKI`).
+#[inline(always)]
+fn opt_rftfsub_128(a: &mut [f32; 128]) {
+    let mut blk: usize = 0;
+    while blk < 3 {
+        let j1 = 1 + blk * 8;
+        let j2 = 2 * j1;
+        let k2_lo = 114 - j2;
+
+        let wkr = f32x8::from_slice(&RFT_WKR[j1..j1 + 8]);
+        let wki = f32x8::from_slice(&RFT_WKI[j1..j1 + 8]);
+
+        let aj0 = f32x8::from_slice(&a[j2..j2 + 8]);
+        let aj1 = f32x8::from_slice(&a[j2 + 8..j2 + 16]);
+        let (aj_r, aj_i) = aj0.deinterleave(aj1);
+
+        let ak0 = f32x8::from_slice(&a[k2_lo..k2_lo + 8]);
+        let ak1 = f32x8::from_slice(&a[k2_lo + 8..k2_lo + 16]);
+        let (ak_r_rev, ak_i_rev) = ak0.deinterleave(ak1);
+        let ak_r = ak_r_rev.reverse();
+        let ak_i = ak_i_rev.reverse();
+
+        let xr = aj_r - ak_r;
+        let xi = aj_i + ak_i;
+        let yr = wkr * xr - wki * xi;
+        let yi = wkr * xi + wki * xr;
+
+        let aj_rn = aj_r - yr;
+        let aj_in = aj_i - yi;
+        let ak_rn = (ak_r + yr).reverse();
+        let ak_in = (ak_i - yi).reverse();
+
+        let (oj0, oj1) = aj_rn.interleave(aj_in);
+        oj0.copy_to_slice(&mut a[j2..j2 + 8]);
+        oj1.copy_to_slice(&mut a[j2 + 8..j2 + 16]);
+
+        let (ok0, ok1) = ak_rn.interleave(ak_in);
+        ok0.copy_to_slice(&mut a[k2_lo..k2_lo + 8]);
+        ok1.copy_to_slice(&mut a[k2_lo + 8..k2_lo + 16]);
+
+        blk += 1;
+    }
+
+    // 4-wide tail: j1 = 25..29 (j2 = 50..58, k2_lo = 72)
+    {
+        let wkr = f32x4::from_slice(&RFT_WKR[25..29]);
+        let wki = f32x4::from_slice(&RFT_WKI[25..29]);
+
+        let aj0 = f32x4::from_slice(&a[50..54]);
+        let aj1 = f32x4::from_slice(&a[54..58]);
+        let (aj_r, aj_i) = aj0.deinterleave(aj1);
+
+        let ak0 = f32x4::from_slice(&a[72..76]);
+        let ak1 = f32x4::from_slice(&a[76..80]);
+        let (ak_r_rev, ak_i_rev) = ak0.deinterleave(ak1);
+        let ak_r = ak_r_rev.reverse();
+        let ak_i = ak_i_rev.reverse();
+
+        let xr = aj_r - ak_r;
+        let xi = aj_i + ak_i;
+        let yr = wkr * xr - wki * xi;
+        let yi = wkr * xi + wki * xr;
+
+        let (oj0, oj1) = (aj_r - yr).interleave(aj_i - yi);
+        oj0.copy_to_slice(&mut a[50..54]);
+        oj1.copy_to_slice(&mut a[54..58]);
+
+        let (ok0, ok1) = (ak_r + yr).reverse().interleave((ak_i - yi).reverse());
+        ok0.copy_to_slice(&mut a[72..76]);
+        ok1.copy_to_slice(&mut a[76..80]);
+    }
+
+    // Scalar tail: j1 = 29, 30, 31
+    let mut j1: usize = 29;
+    while j1 < 32 {
+        let j2 = 2 * j1;
+        let k2 = 128 - j2;
+        let wkr = RFT_WKR[j1];
+        let wki = RFT_WKI[j1];
+        let xr = sub32(a[j2], a[k2]);
+        let xi = add32(a[j2 + 1], a[k2 + 1]);
+        let yr = sub32(mul32(wkr, xr), mul32(wki, xi));
+        let yi = add32(mul32(wkr, xi), mul32(wki, xr));
+        a[j2] = sub32(a[j2], yr);
+        a[j2 + 1] = sub32(a[j2 + 1], yi);
+        a[k2] = add32(a[k2], yr);
+        a[k2 + 1] = sub32(a[k2 + 1], yi);
+        j1 += 1;
+    }
+}
+
+/// 8-wide AVX2 `f32x8` real FFT backward pre-processing (precomputed `RFT_WKR`/`RFT_WKI`).
+#[inline(always)]
+fn opt_rftbsub_128(a: &mut [f32; 128]) {
+    a[1] = neg32(a[1]);
+    let mut blk: usize = 0;
+    while blk < 3 {
+        let j1 = 1 + blk * 8;
+        let j2 = 2 * j1;
+        let k2_lo = 114 - j2;
+
+        let wkr = f32x8::from_slice(&RFT_WKR[j1..j1 + 8]);
+        let wki = f32x8::from_slice(&RFT_WKI[j1..j1 + 8]);
+
+        let aj0 = f32x8::from_slice(&a[j2..j2 + 8]);
+        let aj1 = f32x8::from_slice(&a[j2 + 8..j2 + 16]);
+        let (aj_r, aj_i) = aj0.deinterleave(aj1);
+
+        let ak0 = f32x8::from_slice(&a[k2_lo..k2_lo + 8]);
+        let ak1 = f32x8::from_slice(&a[k2_lo + 8..k2_lo + 16]);
+        let (ak_r_rev, ak_i_rev) = ak0.deinterleave(ak1);
+        let ak_r = ak_r_rev.reverse();
+        let ak_i = ak_i_rev.reverse();
+
+        let xr = aj_r - ak_r;
+        let xi = aj_i + ak_i;
+        let yr = wkr * xr + wki * xi;
+        let yi = wkr * xi - wki * xr;
+
+        let aj_rn = aj_r - yr;
+        let aj_in = yi - aj_i;
+        let ak_rn = (ak_r + yr).reverse();
+        let ak_in = (yi - ak_i).reverse();
+
+        let (oj0, oj1) = aj_rn.interleave(aj_in);
+        oj0.copy_to_slice(&mut a[j2..j2 + 8]);
+        oj1.copy_to_slice(&mut a[j2 + 8..j2 + 16]);
+
+        let (ok0, ok1) = ak_rn.interleave(ak_in);
+        ok0.copy_to_slice(&mut a[k2_lo..k2_lo + 8]);
+        ok1.copy_to_slice(&mut a[k2_lo + 8..k2_lo + 16]);
+
+        blk += 1;
+    }
+
+    // 4-wide tail: j1 = 25..29
+    {
+        let wkr = f32x4::from_slice(&RFT_WKR[25..29]);
+        let wki = f32x4::from_slice(&RFT_WKI[25..29]);
+
+        let aj0 = f32x4::from_slice(&a[50..54]);
+        let aj1 = f32x4::from_slice(&a[54..58]);
+        let (aj_r, aj_i) = aj0.deinterleave(aj1);
+
+        let ak0 = f32x4::from_slice(&a[72..76]);
+        let ak1 = f32x4::from_slice(&a[76..80]);
+        let (ak_r_rev, ak_i_rev) = ak0.deinterleave(ak1);
+        let ak_r = ak_r_rev.reverse();
+        let ak_i = ak_i_rev.reverse();
+
+        let xr = aj_r - ak_r;
+        let xi = aj_i + ak_i;
+        let yr = wkr * xr + wki * xi;
+        let yi = wkr * xi - wki * xr;
+
+        let (oj0, oj1) = (aj_r - yr).interleave(yi - aj_i);
+        oj0.copy_to_slice(&mut a[50..54]);
+        oj1.copy_to_slice(&mut a[54..58]);
+
+        let (ok0, ok1) = (ak_r + yr).reverse().interleave((yi - ak_i).reverse());
+        ok0.copy_to_slice(&mut a[72..76]);
+        ok1.copy_to_slice(&mut a[76..80]);
+    }
+
+    // Scalar tail: j1 = 29, 30, 31
+    let mut j1: usize = 29;
+    while j1 < 32 {
+        let j2 = 2 * j1;
+        let k2 = 128 - j2;
+        let wkr = RFT_WKR[j1];
+        let wki = RFT_WKI[j1];
+        let xr = sub32(a[j2], a[k2]);
+        let xi = add32(a[j2 + 1], a[k2 + 1]);
+        let yr = add32(mul32(wkr, xr), mul32(wki, xi));
+        let yi = sub32(mul32(wkr, xi), mul32(wki, xr));
+        a[j2] = sub32(a[j2], yr);
+        a[j2 + 1] = sub32(yi, a[j2 + 1]);
+        a[k2] = add32(a[k2], yr);
+        a[k2 + 1] = sub32(yi, a[k2 + 1]);
+        j1 += 1;
+    }
+    a[65] = neg32(a[65]);
+}
+
+/// Optimized 128-point real forward Ooura FFT (fused bitrv2+cft1st + AVX2 `f32x8`, 0 ULP).
+#[inline(never)]
+pub fn opt_ooura_128_forward(a: &mut [f32; 128]) {
+    opt_bitrv2_cft1st_128(a);
+    opt_cftmdl_128(a);
+    opt_cftfsub_128_final(a);
+    opt_rftfsub_128(a);
+    let xi = sub32(a[0], a[1]);
+    a[0] = add32(a[0], a[1]);
+    a[1] = xi;
+}
+
+/// Optimized 128-point real inverse Ooura FFT (fused bitrv2+cft1st + AVX2 `f32x8`, 0 ULP).
+#[inline(never)]
+pub fn opt_ooura_128_inverse(a: &mut [f32; 128]) {
+    a[1] = mul32(0.5_f32, sub32(a[0], a[1]));
+    a[0] = sub32(a[0], a[1]);
+    opt_rftbsub_128(a);
+    opt_bitrv2_cft1st_128(a);
+    opt_cftmdl_128(a);
+    opt_cftbsub_128_final(a);
+}
+
+// ============================================================================
+// 2. Roofline-Optimized AVX2 f32x8 AEC3 Partitioned FIR & Spectrum Kernels
+// ============================================================================
+
+/// Single-FFI-cross, loop-interchanged, register-pinned `f32x8` FMA partitioned filter:
+/// `s = sum_{p=0..num_partitions} X[(pos + p) % ring_len] * H[p]`.
+/// Keeps 16 bins (4 `ymm` accumulators) pinned in registers across all partitions (0 reloads of `s`).
+#[inline(never)]
+pub fn opt_apply_filter_mono_ring(
+    x_re: &[[f32; 65]],
+    x_im: &[[f32; 65]],
+    h_re: &[[f32; 65]],
+    h_im: &[[f32; 65]],
+    pos: usize,
+    num_partitions: usize,
+    s_re: &mut [f32; 65],
+    s_im: &mut [f32; 65],
+) {
+    let ring_len = x_re.len();
+    if ring_len == 0 || x_im.len() != ring_len || h_re.len() < num_partitions || h_im.len() < num_partitions {
+        return;
+    }
+    let start_pos = if pos < ring_len { pos } else { 0 };
+    let zero = f32x8::splat(0.0_f32);
+
+    // 8 blocks of 8 bins (only 6 ymm registers live -> zero %rsp spills!)
+    let mut blk: usize = 0;
+    while blk < 8 {
+        let c0 = blk * 8;
+        let mut sr0 = zero;
+        let mut si0 = zero;
+
+        let mut idx = start_pos;
+        let mut p: usize = 0;
+        while p < num_partitions {
+            let xr0 = f32x8::from_slice(&x_re[idx][c0..c0 + 8]);
+            let xi0 = f32x8::from_slice(&x_im[idx][c0..c0 + 8]);
+            let hr0 = f32x8::from_slice(&h_re[p][c0..c0 + 8]);
+            let hi0 = f32x8::from_slice(&h_im[p][c0..c0 + 8]);
+            sr0 = xr0.mul_add(hr0, sr0);
+            sr0 = (-xi0).mul_add(hi0, sr0);
+            si0 = xr0.mul_add(hi0, si0);
+            si0 = xi0.mul_add(hr0, si0);
+
+            idx += 1;
+            if idx == ring_len {
+                idx = 0;
+            }
+            p += 1;
+        }
+        sr0.copy_to_slice(&mut s_re[c0..c0 + 8]);
+        si0.copy_to_slice(&mut s_im[c0..c0 + 8]);
+        blk += 1;
+    }
+
+    // Nyquist bin 64 (scalar non-FMA, exact match with adaptive_fir_filter::apply_filter)
+    let mut sr64 = 0.0_f32;
+    let mut si64 = 0.0_f32;
+    let mut idx = start_pos;
+    let mut p: usize = 0;
+    while p < num_partitions {
+        let xr = x_re[idx][64];
+        let xi = x_im[idx][64];
+        let hr = h_re[p][64];
+        let hi = h_im[p][64];
+        sr64 = add32(sr64, sub32(mul32(xr, hr), mul32(xi, hi)));
+        si64 = add32(si64, add32(mul32(xr, hi), mul32(xi, hr)));
+        idx += 1;
+        if idx == ring_len {
+            idx = 0;
+        }
+        p += 1;
+    }
+    s_re[64] = sr64;
+    s_im[64] = si64;
+}
+
+/// Single-FFI-cross, `g`-register-hoisted `f32x8` FMA partitioned NLMS update:
+/// `H[p] += conj(X[(pos + p) % ring_len]) * G`.
+#[inline(never)]
+pub fn opt_adapt_partitions_mono_ring(
+    x_re: &[[f32; 65]],
+    x_im: &[[f32; 65]],
+    g_re: &[f32; 65],
+    g_im: &[f32; 65],
+    pos: usize,
+    num_partitions: usize,
+    h_re: &mut [[f32; 65]],
+    h_im: &mut [[f32; 65]],
+)
+    ensures h_re_len { length h_re.new ≡ length h_re.old }
+    ensures h_im_len { length h_im.new ≡ length h_im.old }
+{
+    let ring_len = x_re.len();
+    if ring_len == 0 || x_im.len() != ring_len || h_re.len() < num_partitions || h_im.len() < num_partitions {
+        return;
+    }
+    let start_pos = if pos < ring_len { pos } else { 0 };
+
+    let mut blk: usize = 0;
+    while blk < 8 {
+        let c0 = blk * 8;
+        let gr0 = f32x8::from_slice(&g_re[c0..c0 + 8]);
+        let gi0 = f32x8::from_slice(&g_im[c0..c0 + 8]);
+
+        let mut idx = start_pos;
+        let mut p: usize = 0;
+        while p < num_partitions {
+            let xr0 = f32x8::from_slice(&x_re[idx][c0..c0 + 8]);
+            let xi0 = f32x8::from_slice(&x_im[idx][c0..c0 + 8]);
+            let mut hr0 = f32x8::from_slice(&h_re[p][c0..c0 + 8]);
+            let mut hi0 = f32x8::from_slice(&h_im[p][c0..c0 + 8]);
+            hr0 = xr0.mul_add(gr0, hr0);
+            hr0 = xi0.mul_add(gi0, hr0);
+            hi0 = xr0.mul_add(gi0, hi0);
+            hi0 = (-xi0).mul_add(gr0, hi0);
+            hr0.copy_to_slice(&mut h_re[p][c0..c0 + 8]);
+            hi0.copy_to_slice(&mut h_im[p][c0..c0 + 8]);
+
+            idx += 1;
+            if idx == ring_len {
+                idx = 0;
+            }
+            p += 1;
+        }
+        blk += 1;
+    }
+
+    // Nyquist bin 64 (scalar non-FMA)
+    let gr64 = g_re[64];
+    let gi64 = g_im[64];
+    let mut idx = start_pos;
+    let mut p: usize = 0;
+    while p < num_partitions {
+        let xr = x_re[idx][64];
+        let xi = x_im[idx][64];
+        h_re[p][64] = add32(h_re[p][64], add32(mul32(xr, gr64), mul32(xi, gi64)));
+        h_im[p][64] = add32(h_im[p][64], sub32(mul32(xr, gi64), mul32(xi, gr64)));
+        idx += 1;
+        if idx == ring_len {
+            idx = 0;
+        }
+        p += 1;
+    }
+}
+
+/// Single-FFI-cross fused `f32x8` partition frequency response (mono):
+/// `h2[p][k] = max(0.0, h_re[p][k]^2 + h_im[p][k]^2)`.
+#[inline(never)]
+pub fn opt_compute_freq_response_mono(
+    h_re: &[[f32; 65]],
+    h_im: &[[f32; 65]],
+    num_partitions: usize,
+    h2: &mut [[f32; 65]],
+)
+    ensures h2_len { length h2.new ≡ length h2.old }
+{
+    if h_re.len() < num_partitions || h_im.len() < num_partitions || h2.len() < num_partitions {
+        return;
+    }
+    let zero = f32x8::splat(0.0_f32);
+    let mut p: usize = 0;
+    while p < num_partitions {
+        let mut c: usize = 0;
+        while c < 8 {
+            let off = c * 8;
+            let hr = f32x8::from_slice(&h_re[p][off..off + 8]);
+            let hi = f32x8::from_slice(&h_im[p][off..off + 8]);
+            let pw = power_bin_f32x8(hr, hi);
+            zero.simd_max(pw).copy_to_slice(&mut h2[p][off..off + 8]);
+            c += 1;
+        }
+        let hr64 = h_re[p][64];
+        let hi64 = h_im[p][64];
+        let pw64 = add32(mul32(hr64, hr64), mul32(hi64, hi64));
+        h2[p][64] = if pw64 > 0.0_f32 { pw64 } else { 0.0_f32 };
+        p += 1;
+    }
+}
+
+/// `f32x8` power spectrum for 65 bins: `out[k] = re[k]^2 + im[k]^2`.
+#[inline(never)]
+pub fn opt_power_spectrum_65(re: &[f32; 65], im: &[f32; 65], out: &mut [f32; 65]) {
+    let mut c: usize = 0;
+    while c < 8 {
+        let off = c * 8;
+        let vr = f32x8::from_slice(&re[off..off + 8]);
+        let vi = f32x8::from_slice(&im[off..off + 8]);
+        power_bin_f32x8(vr, vi).copy_to_slice(&mut out[off..off + 8]);
+        c += 1;
+    }
+    out[64] = add32(mul32(re[64], re[64]), mul32(im[64], im[64]));
+}
+
+/// `f32x8` linear echo power for 65 bins: `s2[k] = |Y[k] - E[k]|^2`.
+#[inline(never)]
+pub fn opt_linear_echo_power_65(
+    e_re: &[f32; 65],
+    e_im: &[f32; 65],
+    y_re: &[f32; 65],
+    y_im: &[f32; 65],
+    s2: &mut [f32; 65],
+) {
+    let mut c: usize = 0;
+    while c < 8 {
+        let off = c * 8;
+        let dr = f32x8::from_slice(&y_re[off..off + 8]) - f32x8::from_slice(&e_re[off..off + 8]);
+        let di = f32x8::from_slice(&y_im[off..off + 8]) - f32x8::from_slice(&e_im[off..off + 8]);
+        power_bin_f32x8(dr, di).copy_to_slice(&mut s2[off..off + 8]);
+        c += 1;
+    }
+    let dr64 = sub32(y_re[64], e_re[64]);
+    let di64 = sub32(y_im[64], e_im[64]);
+    s2[64] = add32(mul32(dr64, dr64), mul32(di64, di64));
+}
+
+// ============================================================================
+// 3. Roofline-Optimized AVX2 f32x8 Wiener Noise Suppression Kernels
+// ============================================================================
+
+#[inline(always)]
+fn clamp_gain_f32x8(x: f32x8, min_v: f32x8, one_v: f32x8) -> f32x8 {
+    let ge_min = x.simd_ge(min_v);
+    let le_one = x.simd_le(one_v);
+    ge_min.select(le_one.select(x, one_v), min_v)
+}
+
+/// Fused `f32x8` Wiener filter update + spectral gain application (0 ULP vs `wiener_ns`).
+#[inline(never)]
+pub fn opt_wiener_update_and_apply(
+    num_analyzed_frames: i32,
+    over_sub: f32,
+    min_gain: f32,
+    noise_spectrum: &[f32; 129],
+    prev_noise_spectrum: &[f32; 129],
+    parametric_noise_spectrum: &[f32; 129],
+    signal_spectrum: &[f32; 129],
+    spectrum_prev_process: &mut [f32; 129],
+    initial_spectral_estimate: &mut [f32; 129],
+    filter: &mut [f32; 129],
+    real: &mut [f32; 129],
+    imag: &mut [f32; 129],
+) {
+    let mg = clamp_unit_01(min_gain);
+    let one_minus_98_s = to_f32(mn(1.0_f32) - mn(0.98_f32));
+
+    let min_v = f32x8::splat(mg);
+    let one_v = f32x8::splat(1.0_f32);
+    let zero_v = f32x8::splat(0.0_f32);
+    let eps_v = f32x8::splat(0.0001_f32);
+    let c98_v = f32x8::splat(0.98_f32);
+    let om98_v = f32x8::splat(one_minus_98_s);
+    let os_v = f32x8::splat(over_sub);
+
+    let do_startup = num_analyzed_frames >= -1 && num_analyzed_frames < SHORT_STARTUP_PHASE_BLOCKS;
+    let nf_s = if do_startup {
+        f32::from(num_analyzed_frames as i16)
+    } else {
+        0.0_f32
+    };
+    let rem_s = if do_startup {
+        f32::from((SHORT_STARTUP_PHASE_BLOCKS - num_analyzed_frames) as i16)
+    } else {
+        0.0_f32
+    };
+    let one_by_50_s = to_f32(mn(1.0_f32) / mn(50.0_f32));
+    let nf_v = f32x8::splat(nf_s);
+    let rem_v = f32x8::splat(rem_s);
+    let inv50_v = f32x8::splat(one_by_50_s);
+
+    let mut c: usize = 0;
+    while c < 16 {
+        let off = c * 8;
+        let sig = f32x8::from_slice(&signal_spectrum[off..off + 8]);
+        let noise = f32x8::from_slice(&noise_spectrum[off..off + 8]);
+        let pnoise = f32x8::from_slice(&prev_noise_spectrum[off..off + 8]);
+        let pproc = f32x8::from_slice(&spectrum_prev_process[off..off + 8]);
+        let prev_f = f32x8::from_slice(&filter[off..off + 8]);
+
+        let prev_tsa = (pproc / (pnoise + eps_v)) * prev_f;
+        let cur_tsa = sig.simd_gt(noise).select(sig / (noise + eps_v) - one_v, zero_v);
+        let snr_prior = c98_v * prev_tsa + om98_v * cur_tsa;
+        let mut f_new = clamp_gain_f32x8(snr_prior / (os_v + snr_prior), min_v, one_v);
+
+        if do_startup {
+            let init_est = f32x8::from_slice(&initial_spectral_estimate[off..off + 8]) + sig;
+            init_est.copy_to_slice(&mut initial_spectral_estimate[off..off + 8]);
+            let param = f32x8::from_slice(&parametric_noise_spectrum[off..off + 8]);
+            let fi_raw = (init_est - os_v * param) / (init_est + eps_v);
+            let fi = clamp_gain_f32x8(fi_raw, min_v, one_v) * rem_v;
+            f_new = (f_new * nf_v + fi) * inv50_v;
+        }
+
+        f_new.copy_to_slice(&mut filter[off..off + 8]);
+        sig.copy_to_slice(&mut spectrum_prev_process[off..off + 8]);
+
+        let vr = f32x8::from_slice(&real[off..off + 8]) * f_new;
+        let vi = f32x8::from_slice(&imag[off..off + 8]) * f_new;
+        vr.copy_to_slice(&mut real[off..off + 8]);
+        vi.copy_to_slice(&mut imag[off..off + 8]);
+
+        c += 1;
+    }
+
+    // Scalar tail: bin 128
+    {
+        let eps = mn(0.0001_f32);
+        let one = mn(1.0_f32);
+        let prev_tsa =
+            (mn(spectrum_prev_process[128]) / (mn(prev_noise_spectrum[128]) + eps)) * mn(filter[128]);
+        let cur_tsa = if signal_spectrum[128] > noise_spectrum[128] {
+            mn(signal_spectrum[128]) / (mn(noise_spectrum[128]) + eps) - one
+        } else {
+            mn(0.0_f32)
+        };
+        let snr_prior = mn(0.98_f32) * prev_tsa + mn(one_minus_98_s) * cur_tsa;
+        let mut f128 = clamp_wiener_gain(to_f32(snr_prior / (mn(over_sub) + snr_prior)), mg);
+        if do_startup {
+            let init_est = to_f32(mn(initial_spectral_estimate[128]) + mn(signal_spectrum[128]));
+            initial_spectral_estimate[128] = init_est;
+            let fi_raw = to_f32(
+                (mn(init_est) - mn(over_sub) * mn(parametric_noise_spectrum[128]))
+                    / (mn(init_est) + eps),
+            );
+            let fi = mn(clamp_wiener_gain(fi_raw, mg)) * mn(rem_s);
+            f128 = to_f32((mn(f128) * mn(nf_s) + fi) * mn(one_by_50_s));
+        }
+        filter[128] = f128;
+        spectrum_prev_process[128] = signal_spectrum[128];
+        real[128] = to_f32(mn(real[128]) * mn(f128));
+        imag[128] = to_f32(mn(imag[128]) * mn(f128));
+    }
+}
+
+/// `f32x8` directed-decision SNR estimation for 129 bins.
+#[inline(never)]
+pub fn opt_compute_snr_129(
+    filter: &[f32; 129],
+    prev_signal_spectrum: &[f32; 129],
+    signal_spectrum: &[f32; 129],
+    prev_noise_spectrum: &[f32; 129],
+    noise_spectrum: &[f32; 129],
+    prior_snr: &mut [f32; 129],
+    post_snr: &mut [f32; 129],
+) {
+    let one_minus_98_s = to_f32(mn(1.0_f32) - mn(0.98_f32));
+    let eps_v = f32x8::splat(0.0001_f32);
+    let c98_v = f32x8::splat(0.98_f32);
+    let om98_v = f32x8::splat(one_minus_98_s);
+    let one_v = f32x8::splat(1.0_f32);
+    let zero_v = f32x8::splat(0.0_f32);
+
+    let mut c: usize = 0;
+    while c < 16 {
+        let off = c * 8;
+        let psig = f32x8::from_slice(&prev_signal_spectrum[off..off + 8]);
+        let pnoise = f32x8::from_slice(&prev_noise_spectrum[off..off + 8]);
+        let filt = f32x8::from_slice(&filter[off..off + 8]);
+        let sig = f32x8::from_slice(&signal_spectrum[off..off + 8]);
+        let noise = f32x8::from_slice(&noise_spectrum[off..off + 8]);
+
+        let prev_est = (psig / (pnoise + eps_v)) * filt;
+        let post = sig.simd_gt(noise).select(sig / (noise + eps_v) - one_v, zero_v);
+        let prior = c98_v * prev_est + om98_v * post;
+        post.copy_to_slice(&mut post_snr[off..off + 8]);
+        prior.copy_to_slice(&mut prior_snr[off..off + 8]);
+        c += 1;
+    }
+
+    let eps = mn(0.0001_f32);
+    let one = mn(1.0_f32);
+    let prev_est = (mn(prev_signal_spectrum[128]) / (mn(prev_noise_spectrum[128]) + eps))
+        * mn(filter[128]);
+    let post = if signal_spectrum[128] > noise_spectrum[128] {
+        to_f32(mn(signal_spectrum[128]) / (mn(noise_spectrum[128]) + eps) - one)
+    } else {
+        0.0_f32
+    };
+    post_snr[128] = post;
+    prior_snr[128] = to_f32(mn(0.98_f32) * prev_est + mn(one_minus_98_s) * mn(post));
+}
+
+/// `f32x8` magnitude spectrum for 129 bins (`vsqrtps` + 1.0).
+#[inline(never)]
+pub fn opt_compute_magnitude_spectrum_129(
+    real: &[f32; 129],
+    imag: &[f32; 129],
+    signal_spectrum: &mut [f32; 129],
+) {
+    let one_v = f32x8::splat(1.0_f32);
+    let mut c: usize = 0;
+    while c < 16 {
+        let off = c * 8;
+        let vr = f32x8::from_slice(&real[off..off + 8]);
+        let vi = f32x8::from_slice(&imag[off..off + 8]);
+        let mag = power_bin_f32x8(vr, vi).sqrt() + one_v;
+        mag.copy_to_slice(&mut signal_spectrum[off..off + 8]);
+        c += 1;
+    }
+    signal_spectrum[0] = add32(real[0].abs(), 1.0_f32);
+    signal_spectrum[128] = add32(real[128].abs(), 1.0_f32);
+}
+
+// ============================================================================
+// 4. AEC3 Matched Filter Peak Index & Spectral Sum (AVX2 f32x8, 0 ULP)
+// ============================================================================
+
+/// 4x-unrolled AVX2 `f32x8` two-pass `max_square_peak_index` (exact earliest-index tie-break).
+#[inline(never)]
+pub fn opt_max_square_peak_index(h: &[f32]) -> usize {
+    let n = h.len();
+    if n < 2 {
+        return 0;
+    }
+    let mut mx0 = f32x8::splat(-1.0_f32);
+    let mut mx1 = f32x8::splat(-1.0_f32);
+    let mut mx2 = f32x8::splat(-1.0_f32);
+    let mut mx3 = f32x8::splat(-1.0_f32);
+    let mut k: usize = 0;
+    while n - k >= 32 {
+        let v0 = f32x8::from_slice(&h[k..k + 8]);
+        let v1 = f32x8::from_slice(&h[k + 8..k + 16]);
+        let v2 = f32x8::from_slice(&h[k + 16..k + 24]);
+        let v3 = f32x8::from_slice(&h[k + 24..k + 32]);
+        let s0 = v0 * v0;
+        let s1 = v1 * v1;
+        let s2 = v2 * v2;
+        let s3 = v3 * v3;
+        mx0 = s0.simd_gt(mx0).select(s0, mx0);
+        mx1 = s1.simd_gt(mx1).select(s1, mx1);
+        mx2 = s2.simd_gt(mx2).select(s2, mx2);
+        mx3 = s3.simd_gt(mx3).select(s3, mx3);
+        k += 32;
+    }
+    while n - k >= 8 {
+        let v0 = f32x8::from_slice(&h[k..k + 8]);
+        let s0 = v0 * v0;
+        mx0 = s0.simd_gt(mx0).select(s0, mx0);
+        k += 8;
+    }
+    let m01 = mx0.simd_gt(mx1).select(mx0, mx1);
+    let m23 = mx2.simd_gt(mx3).select(mx2, mx3);
+    let ma = m01.simd_gt(m23).select(m01, m23).to_array();
+    let mut max_val: f32 = -1.0_f32;
+    let mut j: usize = 0;
+    while j < 8 {
+        if ma[j] > max_val {
+            max_val = ma[j];
+        }
+        j += 1;
+    }
+    while k < n {
+        let sq = mul32(h[k], h[k]);
+        if sq > max_val {
+            max_val = sq;
+        }
+        k += 1;
+    }
+    if max_val < 0.0_f32 {
+        return 0;
+    }
+
+    // Pass 2: locate first element achieving `max_val` using 8-wide SIMD check.
+    let mv = f32x8::splat(max_val);
+    let mut i: usize = 0;
+    while n - i >= 8 {
+        let v = f32x8::from_slice(&h[i..i + 8]);
+        let sq = v * v;
+        if sq.simd_eq(mv).any() {
+            let mut lane: usize = 0;
+            while lane < 8 {
+                let s = mul32(h[i + lane], h[i + lane]);
+                if s == max_val {
+                    return i + lane;
+                }
+                lane += 1;
+            }
+        }
+        i += 8;
+    }
+    while i < n {
+        let s = mul32(h[i], h[i]);
+        if s == max_val {
+            return i;
+        }
+        i += 1;
+    }
+    0
+}
+
+/// Register-pinned `f32x8` mono ring spectral sum (exact partition accumulation order, 0 ULP).
+#[inline(never)]
+pub fn opt_aec3_spectral_sum_mono_ring(
+    spectra: &[[f32; 65]],
+    pos: usize,
+    num_spectra: usize,
+    x2: &mut [f32; 65],
+) {
+    let ring_len = spectra.len();
+    if ring_len == 0 {
+        return;
+    }
+    let start_pos = if pos < ring_len { pos } else { 0 };
+
+    let mut blk: usize = 0;
+    while blk < 8 {
+        let off = blk * 8;
+        let mut acc = f32x8::splat(0.0_f32);
+        let mut idx = start_pos;
+        let mut p: usize = 0;
+        while p < num_spectra {
+            acc = acc + f32x8::from_slice(&spectra[idx][off..off + 8]);
+            idx += 1;
+            if idx == ring_len {
+                idx = 0;
+            }
+            p += 1;
+        }
+        acc.copy_to_slice(&mut x2[off..off + 8]);
+        blk += 1;
+    }
+
+    let mut acc64: f32 = 0.0_f32;
+    let mut idx = start_pos;
+    let mut p: usize = 0;
+    while p < num_spectra {
+        acc64 = add32(acc64, spectra[idx][64]);
+        idx += 1;
+        if idx == ring_len {
+            idx = 0;
+        }
+        p += 1;
+    }
+    x2[64] = acc64;
+}
+
+#[test]
+fn opt_sonora_smoke()
+    panics_only_if { ⊤ }
+{
+    let mut a = [0.0_f32; 128];
+    let mut b = [0.0_f32; 128];
+    a[0] = 1.0_f32;
+    a[3] = -0.5_f32;
+    b[0] = 1.0_f32;
+    b[3] = -0.5_f32;
+    opt_ooura_128_forward(&mut a);
+    ooura_fft::ooura_128_forward(&mut b);
+    assert!(a[0] == b[0]);
+    assert!(a[1] == b[1]);
+    assert!(a[2] == b[2]);
+    assert!(a[10] == b[10]);
+
+    opt_ooura_128_inverse(&mut a);
+    ooura_fft::ooura_128_inverse(&mut b);
+    assert!(a[0] == b[0]);
+    assert!(a[3] == b[3]);
+
+    let x_re = [[2.0_f32; 65]; 2];
+    let x_im = [[1.0_f32; 65]; 2];
+    let h_re = [[3.0_f32; 65]; 2];
+    let h_im = [[-1.0_f32; 65]; 2];
+    let mut s_re = [0.0_f32; 65];
+    let mut s_im = [0.0_f32; 65];
+    opt_apply_filter_mono_ring(&x_re, &x_im, &h_re, &h_im, 0, 2, &mut s_re, &mut s_im);
+    assert!(s_re[0] == 14.0_f32);
+    assert!(s_im[0] == 2.0_f32);
+    assert!(s_re[64] == 14.0_f32);
+
+    let mut peak_buf = [0.0_f32; 40];
+    peak_buf[19] = -3.5_f32;
+    peak_buf[35] = 3.5_f32;
+    assert!(opt_max_square_peak_index(&peak_buf) == 19);
+
+    let mut x2_sum = [0.0_f32; 65];
+    opt_aec3_spectral_sum_mono_ring(&x_re, 0, 2, &mut x2_sum);
+    assert!(x2_sum[0] == 4.0_f32);
+    assert!(x2_sum[64] == 4.0_f32);
+}

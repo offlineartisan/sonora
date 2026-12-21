@@ -1,0 +1,284 @@
+//! C ABI bridge for verified `sonora` Rattle kernels.
+#![targets("x86_64-linux")]
+#![total]
+
+// ---- Stage 3 Baseline Kernels ----
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sonora_ooura_128_forward(a: &mut [f32; 128]) {
+    ooura_fft::ooura_128_forward(a);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sonora_ooura_128_inverse(a: &mut [f32; 128]) {
+    ooura_fft::ooura_128_inverse(a);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sonora_aec3_apply_filter_partition(
+    x_re: &[f32; 65],
+    x_im: &[f32; 65],
+    h_re: &[f32; 65],
+    h_im: &[f32; 65],
+    s_re: &mut [f32; 65],
+    s_im: &mut [f32; 65],
+) {
+    aec3_fir::apply_filter_partition(x_re, x_im, h_re, h_im, s_re, s_im);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sonora_aec3_adapt_partition(
+    x_re: &[f32; 65],
+    x_im: &[f32; 65],
+    g_re: &[f32; 65],
+    g_im: &[f32; 65],
+    h_re: &mut [f32; 65],
+    h_im: &mut [f32; 65],
+) {
+    aec3_fir::adapt_partition(x_re, x_im, g_re, g_im, h_re, h_im);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sonora_aec3_compute_freq_response_partition(
+    h_re: &[f32; 65],
+    h_im: &[f32; 65],
+    h2: &mut [f32; 65],
+) {
+    aec3_fir::compute_freq_response_partition(h_re, h_im, h2);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sonora_aec3_power_spectrum_65(
+    re: &[f32; 65],
+    im: &[f32; 65],
+    out: &mut [f32; 65],
+) {
+    aec3_fir::power_spectrum_65(re, im, out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sonora_aec3_linear_echo_power_65(
+    e_re: &[f32; 65],
+    e_im: &[f32; 65],
+    y_re: &[f32; 65],
+    y_im: &[f32; 65],
+    s2: &mut [f32; 65],
+) {
+    aec3_fir::linear_echo_power_65(e_re, e_im, y_re, y_im, s2);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sonora_ns_wiener_filter_update(
+    num_analyzed_frames: i32,
+    over_sub: f32,
+    min_gain: f32,
+    noise_spectrum: &[f32; 129],
+    prev_noise_spectrum: &[f32; 129],
+    parametric_noise_spectrum: &[f32; 129],
+    signal_spectrum: &[f32; 129],
+    spectrum_prev_process: &mut [f32; 129],
+    initial_spectral_estimate: &mut [f32; 129],
+    filter: &mut [f32; 129],
+) {
+    wiener_ns::wiener_filter_update(
+        num_analyzed_frames,
+        over_sub,
+        min_gain,
+        noise_spectrum,
+        prev_noise_spectrum,
+        parametric_noise_spectrum,
+        signal_spectrum,
+        spectrum_prev_process,
+        initial_spectral_estimate,
+        filter,
+    );
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sonora_ns_wiener_apply_gain_129(
+    filter: &[f32; 129],
+    real: &mut [f32; 129],
+    imag: &mut [f32; 129],
+) {
+    wiener_ns::wiener_apply_gain_129(filter, real, imag);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sonora_ns_compute_snr_129(
+    filter: &[f32; 129],
+    prev_signal_spectrum: &[f32; 129],
+    signal_spectrum: &[f32; 129],
+    prev_noise_spectrum: &[f32; 129],
+    noise_spectrum: &[f32; 129],
+    prior_snr: &mut [f32; 129],
+    post_snr: &mut [f32; 129],
+) {
+    wiener_ns::compute_snr_129(
+        filter,
+        prev_signal_spectrum,
+        signal_spectrum,
+        prev_noise_spectrum,
+        noise_spectrum,
+        prior_snr,
+        post_snr,
+    );
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sonora_ns_compute_magnitude_spectrum_129(
+    real: &[f32; 129],
+    imag: &[f32; 129],
+    signal_spectrum: &mut [f32; 129],
+) {
+    wiener_ns::compute_magnitude_spectrum_129(real, imag, signal_spectrum);
+}
+
+// ---- Stage 4 Roofline-Optimized AVX2 f32x8 Kernels ----
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sonora_opt_ooura_128_forward(a: &mut [f32; 128]) {
+    opt_sonora::opt_ooura_128_forward(a);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sonora_opt_ooura_128_inverse(a: &mut [f32; 128]) {
+    opt_sonora::opt_ooura_128_inverse(a);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sonora_opt_apply_filter_mono_ring(
+    x_re: &[[f32; 65]],
+    x_im: &[[f32; 65]],
+    h_re: &[[f32; 65]],
+    h_im: &[[f32; 65]],
+    pos: usize,
+    num_partitions: usize,
+    s_re: &mut [f32; 65],
+    s_im: &mut [f32; 65],
+) {
+    opt_sonora::opt_apply_filter_mono_ring(
+        x_re, x_im, h_re, h_im, pos, num_partitions, s_re, s_im,
+    );
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sonora_opt_adapt_partitions_mono_ring(
+    x_re: &[[f32; 65]],
+    x_im: &[[f32; 65]],
+    g_re: &[f32; 65],
+    g_im: &[f32; 65],
+    pos: usize,
+    num_partitions: usize,
+    h_re: &mut [[f32; 65]],
+    h_im: &mut [[f32; 65]],
+) {
+    opt_sonora::opt_adapt_partitions_mono_ring(
+        x_re, x_im, g_re, g_im, pos, num_partitions, h_re, h_im,
+    );
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sonora_opt_compute_freq_response_mono(
+    h_re: &[[f32; 65]],
+    h_im: &[[f32; 65]],
+    num_partitions: usize,
+    h2: &mut [[f32; 65]],
+) {
+    opt_sonora::opt_compute_freq_response_mono(h_re, h_im, num_partitions, h2);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sonora_opt_power_spectrum_65(
+    re: &[f32; 65],
+    im: &[f32; 65],
+    out: &mut [f32; 65],
+) {
+    opt_sonora::opt_power_spectrum_65(re, im, out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sonora_opt_linear_echo_power_65(
+    e_re: &[f32; 65],
+    e_im: &[f32; 65],
+    y_re: &[f32; 65],
+    y_im: &[f32; 65],
+    s2: &mut [f32; 65],
+) {
+    opt_sonora::opt_linear_echo_power_65(e_re, e_im, y_re, y_im, s2);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sonora_opt_wiener_update_and_apply(
+    num_analyzed_frames: i32,
+    over_sub: f32,
+    min_gain: f32,
+    noise_spectrum: &[f32; 129],
+    prev_noise_spectrum: &[f32; 129],
+    parametric_noise_spectrum: &[f32; 129],
+    signal_spectrum: &[f32; 129],
+    spectrum_prev_process: &mut [f32; 129],
+    initial_spectral_estimate: &mut [f32; 129],
+    filter: &mut [f32; 129],
+    real: &mut [f32; 129],
+    imag: &mut [f32; 129],
+) {
+    opt_sonora::opt_wiener_update_and_apply(
+        num_analyzed_frames,
+        over_sub,
+        min_gain,
+        noise_spectrum,
+        prev_noise_spectrum,
+        parametric_noise_spectrum,
+        signal_spectrum,
+        spectrum_prev_process,
+        initial_spectral_estimate,
+        filter,
+        real,
+        imag,
+    );
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sonora_opt_compute_snr_129(
+    filter: &[f32; 129],
+    prev_signal_spectrum: &[f32; 129],
+    signal_spectrum: &[f32; 129],
+    prev_noise_spectrum: &[f32; 129],
+    noise_spectrum: &[f32; 129],
+    prior_snr: &mut [f32; 129],
+    post_snr: &mut [f32; 129],
+) {
+    opt_sonora::opt_compute_snr_129(
+        filter,
+        prev_signal_spectrum,
+        signal_spectrum,
+        prev_noise_spectrum,
+        noise_spectrum,
+        prior_snr,
+        post_snr,
+    );
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sonora_opt_compute_magnitude_spectrum_129(
+    real: &[f32; 129],
+    imag: &[f32; 129],
+    signal_spectrum: &mut [f32; 129],
+) {
+    opt_sonora::opt_compute_magnitude_spectrum_129(real, imag, signal_spectrum);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sonora_opt_max_square_peak_index(h: &[f32]) -> usize {
+    opt_sonora::opt_max_square_peak_index(h)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sonora_opt_aec3_spectral_sum_mono_ring(
+    spectra: &[[f32; 65]],
+    pos: usize,
+    num_spectra: usize,
+    x2: &mut [f32; 65],
+) {
+    opt_sonora::opt_aec3_spectral_sum_mono_ring(spectra, pos, num_spectra, x2);
+}

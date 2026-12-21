@@ -1,0 +1,53 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.ooura_fft.crate.given use
+    bitrv2_128-given, cft1st_128-given, cftbsub_128_final-given, cftfsub_128_final-given,
+    cftmdl_128-given, rftbsub_128-given, rftfsub_128-given
+from RattleGenerated.Prelude use ◌-◌, ◌<◌, ◌≤◌
+
+abbrev pub bitrv2_128 {𝓁} : bitrv2_128-given {𝓁, _}
+bitrv2_128 = record {
+  loop-k = λ now. now.k ≤ 4;
+  loop-k-measure = λ now. 4 - now.k;
+  loop-j = λ now. (now.k < 4) × (now.j ≤ now.k);
+  loop-j-measure = λ now. now.k - now.j;
+}
+
+abbrev pub cft1st_128 {𝓁} : cft1st_128-given {𝓁, _}
+cft1st_128 = record {
+  loop-idx = λ now. now.idx ≤ 16;
+  loop-idx-measure = λ now. 16 - now.idx;
+}
+
+abbrev pub cftmdl_128 {𝓁} : cftmdl_128-given {𝓁, _}
+cftmdl_128 = record {
+  loop-b = λ now. now.b ≤ 4;
+  loop-b-measure = λ now. 4 - now.b;
+  loop-b2 = λ now. now.b2 ≤ 4;
+  loop-b2-measure = λ now. 4 - now.b2;
+}
+
+abbrev pub cftfsub_128_final {𝓁} : cftfsub_128_final-given {𝓁, _}
+cftfsub_128_final = record {
+  loop-b = λ now. now.b ≤ 16;
+  loop-b-measure = λ now. 16 - now.b;
+}
+
+abbrev pub cftbsub_128_final {𝓁} : cftbsub_128_final-given {𝓁, _}
+cftbsub_128_final = record {
+  loop-b = λ now. now.b ≤ 16;
+  loop-b-measure = λ now. 16 - now.b;
+}
+
+abbrev pub rftfsub_128 {𝓁} : rftfsub_128-given {𝓁, _}
+rftfsub_128 = record {
+  loop-j1 = λ now. (1 ≤ now.j1) × (now.j1 ≤ 32);
+  loop-j1-measure = λ now. 32 - now.j1;
+}
+
+abbrev pub rftbsub_128 {𝓁} : rftbsub_128-given {𝓁, _}
+rftbsub_128 = record {
+  loop-j1 = λ now. (1 ≤ now.j1) × (now.j1 ≤ 32);
+  loop-j1-measure = λ now. 32 - now.j1;
+}

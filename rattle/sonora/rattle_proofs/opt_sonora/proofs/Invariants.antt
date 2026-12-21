@@ -1,0 +1,140 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.opt_sonora.crate.given use
+    opt_adapt_partitions_mono_ring-given, opt_aec3_spectral_sum_mono_ring-given,
+    opt_apply_filter_mono_ring-given, opt_cftbsub_128_final-given, opt_cftfsub_128_final-given,
+    opt_compute_freq_response_mono-given, opt_compute_magnitude_spectrum_129-given,
+    opt_compute_snr_129-given, opt_linear_echo_power_65-given, opt_max_square_peak_index-given,
+    opt_power_spectrum_65-given, opt_rftbsub_128-given, opt_rftfsub_128-given,
+    opt_wiener_update_and_apply-given
+from RattleGenerated.Prelude use length, ◌-◌, ◌<◌, ◌≤◌, ◌≡◌
+
+abbrev pub opt_cftfsub_128_final {𝓁} : opt_cftfsub_128_final-given {𝓁, _}
+opt_cftfsub_128_final = record {
+  loop-blk = λ now. now.blk ≤ 4;
+  loop-blk-measure = λ now. 4 - now.blk;
+}
+
+abbrev pub opt_cftbsub_128_final {𝓁} : opt_cftbsub_128_final-given {𝓁, _}
+opt_cftbsub_128_final = record {
+  loop-blk = λ now. now.blk ≤ 4;
+  loop-blk-measure = λ now. 4 - now.blk;
+}
+
+abbrev pub opt_rftfsub_128 {𝓁} : opt_rftfsub_128-given {𝓁, _}
+opt_rftfsub_128 = record {
+  loop-blk = λ now. now.blk ≤ 3;
+  loop-blk-measure = λ now. 3 - now.blk;
+  loop-j1 = λ now. (29 ≤ now.j1) × (now.j1 ≤ 32);
+  loop-j1-measure = λ now. 32 - now.j1;
+}
+
+abbrev pub opt_rftbsub_128 {𝓁} : opt_rftbsub_128-given {𝓁, _}
+opt_rftbsub_128 = record {
+  loop-blk = λ now. now.blk ≤ 3;
+  loop-blk-measure = λ now. 3 - now.blk;
+  loop-j1 = λ now. (29 ≤ now.j1) × (now.j1 ≤ 32);
+  loop-j1-measure = λ now. 32 - now.j1;
+}
+
+abbrev pub opt_apply_filter_mono_ring {𝓁} : opt_apply_filter_mono_ring-given {𝓁, _}
+opt_apply_filter_mono_ring = record {
+  loop-blk = λ now. now.blk ≤ 8;
+  loop-blk-measure = λ now. 8 - now.blk;
+  loop-p = λ now. (now.p ≤ now.num_partitions) × (now.idx < now.ring_len);
+  loop-p-measure = λ now. now.num_partitions - now.p;
+  loop-p-2 = λ now. (now.p ≤ now.num_partitions) × (now.idx < now.ring_len);
+  loop-p-2-measure = λ now. now.num_partitions - now.p;
+}
+
+abbrev pub opt_adapt_partitions_mono_ring {𝓁} : opt_adapt_partitions_mono_ring-given {𝓁, _}
+opt_adapt_partitions_mono_ring = record {
+  loop-blk = λ now.
+    (now.blk ≤ 8)
+    × (length now.h_re.old ≡ length now.args.h_re.old)
+    × (length now.h_im.old ≡ length now.args.h_im.old);
+  loop-blk-measure = λ now. 8 - now.blk;
+  loop-p = λ now.
+    (now.p ≤ now.num_partitions)
+    × (now.idx < now.ring_len)
+    × (length now.h_re.old ≡ length now.args.h_re.old)
+    × (length now.h_im.old ≡ length now.args.h_im.old);
+  loop-p-measure = λ now. now.num_partitions - now.p;
+  loop-p-2 = λ now.
+    (now.p ≤ now.num_partitions)
+    × (now.idx < now.ring_len)
+    × (length now.h_re.old ≡ length now.args.h_re.old)
+    × (length now.h_im.old ≡ length now.args.h_im.old);
+  loop-p-2-measure = λ now. now.num_partitions - now.p;
+}
+
+abbrev pub opt_compute_freq_response_mono {𝓁} : opt_compute_freq_response_mono-given {𝓁, _}
+opt_compute_freq_response_mono = record {
+  loop-p = λ now.
+    (now.p ≤ now.num_partitions)
+    × (length now.h2.old ≡ length now.args.h2.old);
+  loop-p-measure = λ now. now.num_partitions - now.p;
+  loop-c = λ now.
+    (now.c ≤ 8)
+    × (length now.h2.old ≡ length now.args.h2.old);
+  loop-c-measure = λ now. 8 - now.c;
+}
+
+abbrev pub opt_power_spectrum_65 {𝓁} : opt_power_spectrum_65-given {𝓁, _}
+opt_power_spectrum_65 = record {
+  loop-c = λ now. now.c ≤ 8;
+  loop-c-measure = λ now. 8 - now.c;
+}
+
+abbrev pub opt_linear_echo_power_65 {𝓁} : opt_linear_echo_power_65-given {𝓁, _}
+opt_linear_echo_power_65 = record {
+  loop-c = λ now. now.c ≤ 8;
+  loop-c-measure = λ now. 8 - now.c;
+}
+
+abbrev pub opt_wiener_update_and_apply {𝓁} : opt_wiener_update_and_apply-given {𝓁, _}
+opt_wiener_update_and_apply = record {
+  loop-c = λ now. now.c ≤ 16;
+  loop-c-measure = λ now. 16 - now.c;
+}
+
+abbrev pub opt_compute_snr_129 {𝓁} : opt_compute_snr_129-given {𝓁, _}
+opt_compute_snr_129 = record {
+  loop-c = λ now. now.c ≤ 16;
+  loop-c-measure = λ now. 16 - now.c;
+}
+
+abbrev pub opt_compute_magnitude_spectrum_129 {𝓁} : opt_compute_magnitude_spectrum_129-given {𝓁, _}
+opt_compute_magnitude_spectrum_129 = record {
+  loop-c = λ now. now.c ≤ 16;
+  loop-c-measure = λ now. 16 - now.c;
+}
+
+abbrev pub opt_max_square_peak_index {𝓁} : opt_max_square_peak_index-given {𝓁, _}
+opt_max_square_peak_index = record {
+  loop-n = λ now. now.k ≤ now.n;
+  loop-n-measure = λ now. now.n - now.k;
+  loop-n-2 = λ now. now.k ≤ now.n;
+  loop-n-2-measure = λ now. now.n - now.k;
+  loop-j = λ now. now.j ≤ 8;
+  loop-j-measure = λ now. 8 - now.j;
+  loop-k = λ now. now.k ≤ now.n;
+  loop-k-measure = λ now. now.n - now.k;
+  loop-n-3 = λ now. now.i ≤ now.n;
+  loop-n-3-measure = λ now. now.n - now.i;
+  loop-lane = λ now. now.lane ≤ 8;
+  loop-lane-measure = λ now. 8 - now.lane;
+  loop-i = λ now. now.i ≤ now.n;
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub opt_aec3_spectral_sum_mono_ring {𝓁} : opt_aec3_spectral_sum_mono_ring-given {𝓁, _}
+opt_aec3_spectral_sum_mono_ring = record {
+  loop-blk = λ now. now.blk ≤ 8;
+  loop-blk-measure = λ now. 8 - now.blk;
+  loop-p = λ now. (now.p ≤ now.num_spectra) × (now.idx < now.ring_len);
+  loop-p-measure = λ now. now.num_spectra - now.p;
+  loop-p-2 = λ now. (now.p ≤ now.num_spectra) × (now.idx < now.ring_len);
+  loop-p-2-measure = λ now. now.num_spectra - now.p;
+}

@@ -1,0 +1,20 @@
+from RattleFloats.Value use val
+pub from RattleFloats.Value use IsFinite
+from RattleIeee.Float use Float
+pub from RattleIeee.Float use canonicalize
+pub from RattleSep.Proofs.Ieee.Class use NotNan
+from reals.Rational.Rat use
+    inv, ℚ, 𝟘, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌//◌, ◌≤◌ as ◌≤ℚ◌
+
+abbrev pub GainBounded : Float → Type 0
+GainBounded x = (𝟘 ≤ℚ val x) × (val x ≤ℚ 𝟙)
+
+-- Exact Algebraic Wiener Filter Specs over ℚ (Regime C)
+abbrev pub wiener_gain_q : ℚ → ℚ → ℚ
+wiener_gain_q s a = s *ℚ inv (a +ℚ s)
+
+abbrev pub directed_decision_q : ℚ → ℚ → ℚ
+directed_decision_q prev cur = (49 // 50) *ℚ prev +ℚ (1 // 50) *ℚ cur
+
+abbrev pub startup_blend_q : ℚ → ℚ → ℚ → ℚ → ℚ
+startup_blend_q g1 g2 n total = (n *ℚ g1 +ℚ (total -ℚ n) *ℚ g2) *ℚ inv total

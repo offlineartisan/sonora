@@ -1,0 +1,83 @@
+-- 0-axiom Algebraic AEC3 Partitioned Complex MAC & Parseval Theorems over ℚ and ℤ:
+--   1. Standard complex multiply Parseval / Brahmagupta norm identity (|x * h|^2 = |x|^2 |h|^2) over ℚ & ℤ
+--   2. Conjugate NLMS complex multiply Parseval identity (|conj(x) * g|^2 = |x|^2 |g|^2) over ℚ & ℤ
+--   3. Hermitian symmetry of NLMS gradient: conj(x) * g = conj(conj(g) * x) over ℚ & ℤ
+--   4. Self-conjugate inner product equals real power spectrum: conj(x) * x = (|x|^2, 0) over ℚ & ℤ
+--   5. Partitioned MAC additivity / associativity over ℚ
+--   6. Power spectrum non-negativity (re^2 + im^2 >= 0) over ℚ
+
+from Rattle.dsp_core.specs.Lemmas.ZRing use to_rat_inj, z_to_rat
+from Rattle.aec3_fir.specs use
+    CpxQ, CpxZ, cadd_q, cconj_q, cconj_z, cmul_conj_q, cmul_conj_z, cmul_std_q, cmul_std_z,
+    mac_std_q, power_q, power_z
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌
+from RattleIntegers.Integer use pos, ℤ, ◌*ℤ◌
+from reals.Rational.Rat use ℚ, 𝟘, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌≤◌ as ◌≤ℚ◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use square_nonneg
+from std.Path use ◌≡◌
+
+-- 1. Standard Complex MAC Parseval Norm Multiplicativity over ℚ & ℤ
+pub cmul_std_parseval_q : (x h : CpxQ)
+    → power_q (cmul_std_q x h) ≡ power_q x *ℚ power_q h
+cmul_std_parseval_q x h = ring (reify atom) unfold alike in tt
+
+pub cmul_std_parseval_z : (x h : CpxZ)
+    → power_z (cmul_std_z x h) ≡ power_z x *ℤ power_z h
+cmul_std_parseval_z x h =
+    to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt))
+
+-- 2. Conjugate NLMS Complex Multiply Parseval Norm Multiplicativity over ℚ & ℤ
+pub cmul_conj_parseval_q : (x g : CpxQ)
+    → power_q (cmul_conj_q x g) ≡ power_q x *ℚ power_q g
+cmul_conj_parseval_q x g = ring (reify atom) unfold alike in tt
+
+pub cmul_conj_parseval_z : (x g : CpxZ)
+    → power_z (cmul_conj_z x g) ≡ power_z x *ℤ power_z g
+cmul_conj_parseval_z x g =
+    to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt))
+
+-- 3. Hermitian Symmetry of Conjugate Complex Multiply over ℚ & ℤ
+pub cmul_conj_hermitian_q : (x g : CpxQ)
+    → cmul_conj_q x g ≡ cconj_q (cmul_conj_q g x)
+cmul_conj_hermitian_q x g =
+    let e0 = ring (reify atom) unfold alike in tt in
+    let e1 = ring (reify atom) unfold alike in tt in
+    λ i. (e0 i, e1 i)
+
+pub cmul_conj_hermitian_z : (x g : CpxZ)
+    → cmul_conj_z x g ≡ cconj_z (cmul_conj_z g x)
+cmul_conj_hermitian_z x g =
+    let e0 = to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt)) in
+    let e1 = to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt)) in
+    λ i. (e0 i, e1 i)
+
+-- 4. Self-Conjugate Product Equals Real Power Spectrum (Zero Imaginary Part)
+pub cmul_conj_self_power_q : (x : CpxQ)
+    → cmul_conj_q x x ≡ (power_q x, 𝟘)
+cmul_conj_self_power_q x =
+    let e0 = ring (reify atom) unfold alike in tt in
+    let e1 = ring (reify atom) unfold alike in tt in
+    λ i. (e0 i, e1 i)
+
+pub cmul_conj_self_power_z : (x : CpxZ)
+    → cmul_conj_z x x ≡ (power_z x, pos 0)
+cmul_conj_self_power_z x =
+    let e0 = to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt)) in
+    let e1 = to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt)) in
+    λ i. (e0 i, e1 i)
+
+-- 5. Partitioned MAC Linearity & Partition Accumulation Order-Independence over ℚ
+pub mac_two_partitions_comm_q : (acc x0 h0 x1 h1 : CpxQ)
+    → mac_std_q (mac_std_q acc x0 h0) x1 h1 ≡ mac_std_q (mac_std_q acc x1 h1) x0 h0
+mac_two_partitions_comm_q acc x0 h0 x1 h1 =
+    let e0 = ring (reify atom) unfold alike in tt in
+    let e1 = ring (reify atom) unfold alike in tt in
+    λ i. (e0 i, e1 i)
+
+-- 6. Power Spectrum Non-Negativity over ℚ
+pub power_nonneg_q : (z : CpxQ) → 𝟘 ≤ℚ power_q z
+power_nonneg_q z =
+    let h0 : 𝟘 ≤ℚ z.0 *ℚ z.0 = square_nonneg ℚ_algebra z.0 in
+    let h1 : 𝟘 ≤ℚ z.1 *ℚ z.1 = square_nonneg ℚ_algebra z.1 in
+    lin (h0 & h1) (reify atom) unfold follows in tt

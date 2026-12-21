@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "wiener_ns",
+    visibility = ["//sonora:__subpackages__"],
+    deps = ["@rattle//library/std"],
+)
+
+rattle_test(
+    name = "wiener_ns_test",
+    size = "small",
+    crate = ":wiener_ns",
+)

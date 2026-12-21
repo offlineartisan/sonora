@@ -1,0 +1,94 @@
+{
+  "target": "sonora",
+  "cpu": "AMD Ryzen 9 7900X3D 12-Core Processor",
+  "logical_cpu": 0,
+  "rounds": 21,
+  "seed": 42,
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "git_head": "14de1df4f05202a6ff4996af5f0cdbc3d378bc7e",
+  "rattle_so_sha256": "b24098cf5f4d78fd36e8585fc6505626ffb34d74c4beb06732616719ce7a372c",
+  "orig_snapshot_dsp_sha256": "1210a6d3234586a8da62aae0916eaa9360a16ec848e9ec60dd79bcf04acc9939",
+  "parity_fnv1a_64": "b04f8252b66931a8",
+  "summary": {
+    "ooura_128_fwd": {
+      "gedk-rust-orig": {
+        "median_ns_per_op": 154.9478,
+        "p99_ns_per_op": 648.7004,
+        "min_ns_per_op": 148.2947
+      },
+      "gedk-rattle-opt": {
+        "median_ns_per_op": 102.2581,
+        "p99_ns_per_op": 602.73,
+        "min_ns_per_op": 95.6196
+      },
+      "gedk-rust-backport": {
+        "median_ns_per_op": 61.0623,
+        "p99_ns_per_op": 553.7683,
+        "min_ns_per_op": 56.158
+      },
+      "rattle_speedup_vs_orig": 1.5153,
+      "backport_speedup_vs_orig": 2.5375,
+      "backport_capture_pct": 178.2
+    },
+    "ooura_128_inv": {
+      "gedk-rust-orig": {
+        "median_ns_per_op": 152.4602,
+        "p99_ns_per_op": 162.7285,
+        "min_ns_per_op": 145.7239
+      },
+      "gedk-rattle-opt": {
+        "median_ns_per_op": 121.1047,
+        "p99_ns_per_op": 144.9829,
+        "min_ns_per_op": 116.0122
+      },
+      "gedk-rust-backport": {
+        "median_ns_per_op": 62.4126,
+        "p99_ns_per_op": 83.0154,
+        "min_ns_per_op": 59.2231
+      },
+      "rattle_speedup_vs_orig": 1.2589,
+      "backport_speedup_vs_orig": 2.4428,
+      "backport_capture_pct": 287.2
+    },
+    "ooura_128_fwd_inv": {
+      "gedk-rust-orig": {
+        "median_ns_per_op": 296.7139,
+        "p99_ns_per_op": 790.281,
+        "min_ns_per_op": 290.5403
+      },
+      "gedk-rattle-opt": {
+        "median_ns_per_op": 228.1106,
+        "p99_ns_per_op": 727.8147,
+        "min_ns_per_op": 209.9585
+      },
+      "gedk-rust-backport": {
+        "median_ns_per_op": 110.4399,
+        "p99_ns_per_op": 604.9292,
+        "min_ns_per_op": 104.3323
+      },
+      "rattle_speedup_vs_orig": 1.3007,
+      "backport_speedup_vs_orig": 2.6867,
+      "backport_capture_pct": 271.5
+    },
+    "apm_aec3_ns_200f": {
+      "gedk-rust-orig": {
+        "median_ns_per_op": 49870.54,
+        "p99_ns_per_op": 61725.88,
+        "min_ns_per_op": 35554.61
+      },
+      "gedk-rattle-opt": {
+        "median_ns_per_op": 45635.655,
+        "p99_ns_per_op": 57473.27,
+        "min_ns_per_op": 44324.44
+      },
+      "gedk-rust-backport": {
+        "median_ns_per_op": 42042.735,
+        "p99_ns_per_op": 52934.665,
+        "min_ns_per_op": 30316.74
+      },
+      "rattle_speedup_vs_orig": 1.0928,
+      "backport_speedup_vs_orig": 1.1862,
+      "backport_capture_pct": 184.8
+    }
+  }
+}

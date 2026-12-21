@@ -1,0 +1,31 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.core.specs.Lemmas.Numbers.Simd use lanes
+from Rattle.dsp_core.specs.Lemmas.Canon use add-canon-l, add-canon-r, mul-canon-l, mul-canon-r
+from Rattle.dsp_core.specs.Lemmas.SimdLanes use simd_add_cc, simd_f32_op
+use Rattle.opt_sonora.crate.needs
+from RattleIeee.Arithmetic use mul
+from RattleIeee.Float use binary32
+from RattleIntegers.Proofs.Integer use integers
+from native.List use elements, get_elem?-eq-get_or, lengths
+
+pub ruleset default_tactic = (
+    auto, with_elements, elements, lengths, get_elem?-eq-get_or, integers, lanes,
+    add-canon-l, add-canon-r, mul-canon-l, mul-canon-r
+)
+
+pub power_bin_f32x8-returns {𝓁} : needs.power_bin_f32x8-returns-goal {𝓁}
+power_bin_f32x8-returns known l lt =
+    let hm1 = simd_f32_op (mul binary32) known.args.re known.args.re known.mul.result l known.mul.ensures.value omega omega in
+    let hm2 = simd_f32_op (mul binary32) known.args.im known.args.im known.mul-2.result l known.mul-2.ensures.value omega omega in
+    let hadd = simd_add_cc known.mul.result known.mul-2.result known.add.result l known.add.ensures.value omega omega in
+    grind_qf only (hm1, hm2, hadd)
+
+pub twiddle_mul_f32x8-returns {𝓁} : needs.twiddle_mul_f32x8-returns-goal {𝓁}
+twiddle_mul_f32x8-returns known l lt =
+    let hm1 = simd_f32_op (mul binary32) known.args.wkr known.args.x known.mul.result l known.mul.ensures.value omega omega in
+    let hm2 = simd_f32_op (mul binary32) known.args.wki known.args.x_swap known.mul-2.result l known.mul-2.ensures.value omega omega in
+    let hadd = simd_add_cc known.mul.result known.mul-2.result known.add.result l known.add.ensures.value omega omega in
+    grind_qf only (hm1, hm2, hadd)

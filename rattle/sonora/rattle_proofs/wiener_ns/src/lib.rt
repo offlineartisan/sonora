@@ -1,0 +1,225 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Verified `#![total]` Wiener Noise Suppression kernels (`wiener_ns`) matching
+//! WebRTC/Sonora `wiener_filter` + `noise_suppressor` at 0 ULP IEEE-754 `f32`,
+//! with proved `IsFinite`, `NotNan`, and `0 <= gain <= 1` bounds.
+
+use core::num::MaybeNan;
+
+type Num = MaybeNan<f32>;
+
+pub const FFT_SIZE_BY_2_PLUS_1: usize = 129;
+pub const SHORT_STARTUP_PHASE_BLOCKS: i32 = 50;
+
+#[inline(always)]
+pub fn mn(x: f32) -> Num
+    ensures { result ≡ specs.canonicalize x }
+{
+    MaybeNan::<f32>::new(x)
+}
+
+#[inline(always)]
+pub fn to_f32(x: Num) -> f32
+    ensures { specs.canonicalize result ≡ x }
+{
+    f32::from_bits(x.to_bits())
+}
+
+/// Proved NaN-safe clamp into `[0.0, 1.0]` with `IsFinite`, `NotNan`, and `0 <= val result <= 1`.
+#[inline]
+pub fn clamp_unit_01(x: f32) -> f32
+    ensures finite { specs.IsFinite result }
+    ensures not_nan { specs.NotNan result }
+    ensures gain_bound { specs.GainBounded result }
+{
+    if x >= 0.0_f32 {
+        if x <= 1.0_f32 {
+            x
+        } else {
+            1.0_f32
+        }
+    } else {
+        0.0_f32
+    }
+}
+
+/// Proved NaN-safe Wiener gain clamp into `[min_gain, 1.0]` guaranteeing
+/// `IsFinite`, `NotNan`, and `0 <= val result <= 1` whenever `min_gain in [0, 1]`.
+#[inline]
+pub fn clamp_wiener_gain(x: f32, min_gain: f32) -> f32
+    requires min_finite { specs.IsFinite min_gain }
+    requires min_bound { specs.GainBounded min_gain }
+    ensures finite { specs.IsFinite result }
+    ensures not_nan { specs.NotNan result }
+    ensures gain_bound { specs.GainBounded result }
+{
+    if x >= min_gain {
+        if x <= 1.0_f32 {
+            x
+        } else {
+            1.0_f32
+        }
+    } else {
+        min_gain
+    }
+}
+
+/// Updates the 129-bin Wiener suppression filter from signal and noise spectra
+/// using directed-decision SNR estimation and startup parametric blending.
+pub fn wiener_filter_update(
+    num_analyzed_frames: i32,
+    over_sub: f32,
+    min_gain: f32,
+    noise_spectrum: &[f32; 129],
+    prev_noise_spectrum: &[f32; 129],
+    parametric_noise_spectrum: &[f32; 129],
+    signal_spectrum: &[f32; 129],
+    spectrum_prev_process: &mut [f32; 129],
+    initial_spectral_estimate: &mut [f32; 129],
+    filter: &mut [f32; 129],
+) {
+    let mg = clamp_unit_01(min_gain);
+    let one_minus_98 = mn(1.0_f32) - mn(0.98_f32);
+    let eps = mn(0.0001_f32);
+    let c98 = mn(0.98_f32);
+    let os = mn(over_sub);
+    let one = mn(1.0_f32);
+
+    let mut i: usize = 0;
+    while i < 129 {
+        let prev_tsa = (mn(spectrum_prev_process[i]) / (mn(prev_noise_spectrum[i]) + eps))
+            * mn(filter[i]);
+        let current_tsa = if signal_spectrum[i] > noise_spectrum[i] {
+            mn(signal_spectrum[i]) / (mn(noise_spectrum[i]) + eps) - one
+        } else {
+            mn(0.0_f32)
+        };
+        let snr_prior = c98 * prev_tsa + one_minus_98 * current_tsa;
+        let raw_gain = to_f32(snr_prior / (os + snr_prior));
+        filter[i] = clamp_wiener_gain(raw_gain, mg);
+        i += 1;
+    }
+
+    if num_analyzed_frames >= -1 && num_analyzed_frames < SHORT_STARTUP_PHASE_BLOCKS {
+        let one_by_50 = mn(1.0_f32) / mn(50.0_f32);
+        let nf = mn(f32::from(num_analyzed_frames as i16));
+        let rem = mn(f32::from((SHORT_STARTUP_PHASE_BLOCKS - num_analyzed_frames) as i16));
+        let mut j: usize = 0;
+        while j < 129 {
+            let init_est = to_f32(mn(initial_spectral_estimate[j]) + mn(signal_spectrum[j]));
+            initial_spectral_estimate[j] = init_est;
+            let num = mn(init_est) - os * mn(parametric_noise_spectrum[j]);
+            let fi_raw = to_f32(num / (mn(init_est) + eps));
+            let fi_clamped = clamp_wiener_gain(fi_raw, mg);
+            let fi_w = mn(fi_clamped) * rem;
+            let f_w = mn(filter[j]) * nf;
+            filter[j] = to_f32((f_w + fi_w) * one_by_50);
+            j += 1;
+        }
+    }
+
+    let mut k: usize = 0;
+    while k < 129 {
+        spectrum_prev_process[k] = signal_spectrum[k];
+        k += 1;
+    }
+}
+
+/// Applies per-bin Wiener gains to split complex spectrum bins `0..129`.
+pub fn wiener_apply_gain_129(
+    filter: &[f32; 129],
+    real: &mut [f32; 129],
+    imag: &mut [f32; 129],
+) {
+    let mut i: usize = 0;
+    while i < 129 {
+        let f = mn(filter[i]);
+        real[i] = to_f32(mn(real[i]) * f);
+        imag[i] = to_f32(mn(imag[i]) * f);
+        i += 1;
+    }
+}
+
+/// Computes directed-decision prior and post SNR for 129 bins (`noise_suppressor::compute_snr`).
+pub fn compute_snr_129(
+    filter: &[f32; 129],
+    prev_signal_spectrum: &[f32; 129],
+    signal_spectrum: &[f32; 129],
+    prev_noise_spectrum: &[f32; 129],
+    noise_spectrum: &[f32; 129],
+    prior_snr: &mut [f32; 129],
+    post_snr: &mut [f32; 129],
+) {
+    let eps = mn(0.0001_f32);
+    let c98 = mn(0.98_f32);
+    let one_minus_98 = mn(1.0_f32) - mn(0.98_f32);
+    let one = mn(1.0_f32);
+
+    let mut i: usize = 0;
+    while i < 129 {
+        let prev_est = (mn(prev_signal_spectrum[i]) / (mn(prev_noise_spectrum[i]) + eps))
+            * mn(filter[i]);
+        let post = if signal_spectrum[i] > noise_spectrum[i] {
+            to_f32(mn(signal_spectrum[i]) / (mn(noise_spectrum[i]) + eps) - one)
+        } else {
+            0.0_f32
+        };
+        post_snr[i] = post;
+        prior_snr[i] = to_f32(c98 * prev_est + one_minus_98 * mn(post));
+        i += 1;
+    }
+}
+
+/// Computes magnitude spectrum for 129 bins: `|re[0]| + 1`, `sqrt(re^2 + im^2) + 1`, `|re[128]| + 1`.
+pub fn compute_magnitude_spectrum_129(
+    real: &[f32; 129],
+    imag: &[f32; 129],
+    signal_spectrum: &mut [f32; 129],
+) {
+    let one = mn(1.0_f32);
+    signal_spectrum[0] = to_f32(mn(real[0].abs()) + one);
+    signal_spectrum[128] = to_f32(mn(real[128].abs()) + one);
+
+    let mut i: usize = 1;
+    while i < 128 {
+        let r = mn(real[i]);
+        let im = mn(imag[i]);
+        let p = to_f32(r * r + im * im);
+        signal_spectrum[i] = to_f32(mn(p.sqrt()) + one);
+        i += 1;
+    }
+}
+
+#[test]
+fn wiener_ns_smoke()
+    panics_only_if { ⊤ }
+{
+    let mg = clamp_unit_01(0.125_f32);
+    let g_nan = clamp_wiener_gain(f32::from_bits(0x7fc0_0000_u32), mg);
+    assert!(g_nan == 0.125_f32);
+    assert!(clamp_wiener_gain(-1.0_f32, mg) == 0.125_f32);
+    assert!(clamp_wiener_gain(2.0_f32, mg) == 1.0_f32);
+    assert!(clamp_wiener_gain(0.5_f32, mg) == 0.5_f32);
+
+    let noise = [1.0_f32; 129];
+    let prev_noise = [1.0_f32; 129];
+    let param = [1.0_f32; 129];
+    let sig = [4.0_f32; 129];
+    let mut prev_proc = [4.0_f32; 129];
+    let mut init_est = [0.0_f32; 129];
+    let mut filt = [1.0_f32; 129];
+    wiener_filter_update(
+        60,
+        1.1_f32,
+        0.125_f32,
+        &noise,
+        &prev_noise,
+        &param,
+        &sig,
+        &mut prev_proc,
+        &mut init_est,
+        &mut filt,
+    );
+    assert!(filt[0] >= 0.125_f32 && filt[0] <= 1.0_f32);
+}

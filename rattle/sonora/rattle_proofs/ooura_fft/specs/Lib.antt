@@ -1,0 +1,113 @@
+from RattleIeee.Arithmetic use add, mul, sub
+from RattleIeee.Float use Float, binary32
+from RattleIntegers.Integer use neg_ℤ, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from reals.Rational.Rat use
+    neg as qneg, ℚ, 𝟘, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌//◌
+
+-- Exact IEEE-754 binary32 butterfly specs (Regime B)
+abbrev pub twiddle_sse2_spec : Float → Float → Float → Float → Float → Float × Float
+twiddle_sse2_spec xr xi wkr wki_re wki_im =
+    ( add binary32 (mul binary32 wkr xr) (mul binary32 wki_re xi)
+    , add binary32 (mul binary32 wkr xi) (mul binary32 wki_im xr)
+    )
+
+abbrev pub radix4_notw_fwd_spec
+    : Float → Float → Float → Float → Float → Float → Float → Float
+    → Float × Float × Float × Float × Float × Float × Float × Float
+radix4_notw_fwd_spec a0r a0i a1r a1i a2r a2i a3r a3i =
+    let x0r = add binary32 a0r a1r in
+    let x0i = add binary32 a0i a1i in
+    let x1r = sub binary32 a0r a1r in
+    let x1i = sub binary32 a0i a1i in
+    let x2r = add binary32 a2r a3r in
+    let x2i = add binary32 a2i a3i in
+    let x3r = sub binary32 a2r a3r in
+    let x3i = sub binary32 a2i a3i in
+    ( add binary32 x0r x2r
+    , add binary32 x0i x2i
+    , sub binary32 x1r x3i
+    , add binary32 x1i x3r
+    , sub binary32 x0r x2r
+    , sub binary32 x0i x2i
+    , add binary32 x1r x3i
+    , sub binary32 x1i x3r
+    )
+
+-- Exact algebraic Ooura butterfly specs over ℚ and ℤ (Regime C)
+abbrev pub CpxQ : Type 0
+CpxQ = ℚ × ℚ
+
+abbrev pub CpxZ : Type 0
+CpxZ = ℤ × ℤ
+
+abbrev pub qhalf : ℚ
+qhalf = 1 // 2
+
+abbrev pub qfour : ℚ
+qfour = 4 // 1
+
+abbrev pub norm_sq_q : CpxQ → ℚ
+norm_sq_q z = z.0 *ℚ z.0 +ℚ z.1 *ℚ z.1
+
+abbrev pub norm_sq_z : CpxZ → ℤ
+norm_sq_z z = z.0 *ℤ z.0 +ℤ z.1 *ℤ z.1
+
+abbrev pub radix4_fwd_q : CpxQ → CpxQ → CpxQ → CpxQ → CpxQ × CpxQ × CpxQ × CpxQ
+radix4_fwd_q a0 a1 a2 a3 =
+    let x0 : CpxQ = (a0.0 +ℚ a1.0, a0.1 +ℚ a1.1) in
+    let x1 : CpxQ = (a0.0 -ℚ a1.0, a0.1 -ℚ a1.1) in
+    let x2 : CpxQ = (a2.0 +ℚ a3.0, a2.1 +ℚ a3.1) in
+    let x3 : CpxQ = (a2.0 -ℚ a3.0, a2.1 -ℚ a3.1) in
+    ( (x0.0 +ℚ x2.0, x0.1 +ℚ x2.1)
+    , (x1.0 -ℚ x3.1, x1.1 +ℚ x3.0)
+    , (x0.0 -ℚ x2.0, x0.1 -ℚ x2.1)
+    , (x1.0 +ℚ x3.1, x1.1 -ℚ x3.0)
+    )
+
+abbrev pub radix4_bwd_q : CpxQ → CpxQ → CpxQ → CpxQ → CpxQ × CpxQ × CpxQ × CpxQ
+radix4_bwd_q a0 a1 a2 a3 =
+    let x0 : CpxQ = (a0.0 +ℚ a1.0, qneg a0.1 -ℚ a1.1) in
+    let x1 : CpxQ = (a0.0 -ℚ a1.0, qneg a0.1 +ℚ a1.1) in
+    let x2 : CpxQ = (a2.0 +ℚ a3.0, a2.1 +ℚ a3.1) in
+    let x3 : CpxQ = (a2.0 -ℚ a3.0, a2.1 -ℚ a3.1) in
+    ( (x0.0 +ℚ x2.0, x0.1 -ℚ x2.1)
+    , (x1.0 -ℚ x3.1, x1.1 -ℚ x3.0)
+    , (x0.0 -ℚ x2.0, x0.1 +ℚ x2.1)
+    , (x1.0 +ℚ x3.1, x1.1 +ℚ x3.0)
+    )
+
+abbrev pub radix4_fwd_z : CpxZ → CpxZ → CpxZ → CpxZ → CpxZ × CpxZ × CpxZ × CpxZ
+radix4_fwd_z a0 a1 a2 a3 =
+    let x0 : CpxZ = (a0.0 +ℤ a1.0, a0.1 +ℤ a1.1) in
+    let x1 : CpxZ = (a0.0 -ℤ a1.0, a0.1 -ℤ a1.1) in
+    let x2 : CpxZ = (a2.0 +ℤ a3.0, a2.1 +ℤ a3.1) in
+    let x3 : CpxZ = (a2.0 -ℤ a3.0, a2.1 -ℤ a3.1) in
+    ( (x0.0 +ℤ x2.0, x0.1 +ℤ x2.1)
+    , (x1.0 -ℤ x3.1, x1.1 +ℤ x3.0)
+    , (x0.0 -ℤ x2.0, x0.1 -ℤ x2.1)
+    , (x1.0 +ℤ x3.1, x1.1 -ℤ x3.0)
+    )
+
+abbrev pub dc_nyq_fwd_q : CpxQ → CpxQ
+dc_nyq_fwd_q z = (z.0 +ℚ z.1, z.0 -ℚ z.1)
+
+abbrev pub dc_nyq_bwd_q : CpxQ → CpxQ
+dc_nyq_bwd_q z =
+    let n = qhalf *ℚ (z.0 -ℚ z.1) in
+    (z.0 -ℚ n, n)
+
+abbrev pub rftf_pair_q : ℚ → ℚ → CpxQ → CpxQ → CpxQ × CpxQ
+rftf_pair_q wkr wki a b =
+    let xr = a.0 -ℚ b.0 in
+    let xi = a.1 +ℚ b.1 in
+    let yr = wkr *ℚ xr -ℚ wki *ℚ xi in
+    let yi = wkr *ℚ xi +ℚ wki *ℚ xr in
+    ((a.0 -ℚ yr, a.1 -ℚ yi), (b.0 +ℚ yr, b.1 -ℚ yi))
+
+abbrev pub rftb_pair_q : ℚ → ℚ → CpxQ → CpxQ → CpxQ × CpxQ
+rftb_pair_q wkr wki a b =
+    let xr = a.0 -ℚ b.0 in
+    let xi = a.1 +ℚ b.1 in
+    let yr = wkr *ℚ xr +ℚ wki *ℚ xi in
+    let yi = wkr *ℚ xi -ℚ wki *ℚ xr in
+    ((a.0 -ℚ yr, yi -ℚ a.1), (b.0 +ℚ yr, yi -ℚ b.1))

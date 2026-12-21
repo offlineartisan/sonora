@@ -1,0 +1,159 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Verified `#![total]` AEC3 partitioned frequency-domain adaptive FIR filter kernels
+//! matching Sonora's AVX2+FMA `adaptive_fir_filter` & `fft_data` at 0 ULP.
+
+ghost { from RattleIeee.Float use canonicalize };
+
+pub const FFT_LENGTH_BY_2: usize = 64;
+pub const FFT_LENGTH_BY_2_PLUS_1: usize = 65;
+
+pub use dsp_core::{add32, mul32, neg32, sub32};
+
+/// Power spectrum for one complex bin: `re^2 + im^2` (exact non-FMA IEEE-754).
+#[inline(always)]
+pub fn power_bin32(re: f32, im: f32) -> f32
+    ensures { canonicalize result ≡ specs.power_bin32_spec re im }
+{
+    add32(mul32(re, re), mul32(im, im))
+}
+
+/// Standard complex multiply-accumulate for one AEC3 partition (`s += x * h`):
+/// bins `0..64` use exact IEEE-754 FMA matching `avx2::complex_multiply_accumulate_standard`,
+/// bin `64` (Nyquist) uses scalar non-FMA matching `adaptive_fir_filter::apply_filter`.
+pub fn apply_filter_partition(
+    x_re: &[f32; 65],
+    x_im: &[f32; 65],
+    h_re: &[f32; 65],
+    h_im: &[f32; 65],
+    s_re: &mut [f32; 65],
+    s_im: &mut [f32; 65],
+) {
+    let mut k: usize = 0;
+    while k < 64 {
+        let xr = x_re[k];
+        let xi = x_im[k];
+        let hr = h_re[k];
+        let hi = h_im[k];
+        let mut ar = s_re[k];
+        ar = xr.mul_add(hr, ar);
+        ar = neg32(xi).mul_add(hi, ar);
+        s_re[k] = ar;
+        let mut ai = s_im[k];
+        ai = xr.mul_add(hi, ai);
+        ai = xi.mul_add(hr, ai);
+        s_im[k] = ai;
+        k += 1;
+    }
+    let xr64 = x_re[64];
+    let xi64 = x_im[64];
+    let hr64 = h_re[64];
+    let hi64 = h_im[64];
+    s_re[64] = add32(s_re[64], sub32(mul32(xr64, hr64), mul32(xi64, hi64)));
+    s_im[64] = add32(s_im[64], add32(mul32(xr64, hi64), mul32(xi64, hr64)));
+}
+
+/// Conjugate complex multiply-accumulate for one AEC3 NLMS partition update (`h += conj(x) * g`):
+/// bins `0..64` use exact IEEE-754 FMA matching `avx2::complex_multiply_accumulate`,
+/// bin `64` (Nyquist) uses scalar non-FMA matching `adaptive_fir_filter::adapt_partitions`.
+pub fn adapt_partition(
+    x_re: &[f32; 65],
+    x_im: &[f32; 65],
+    g_re: &[f32; 65],
+    g_im: &[f32; 65],
+    h_re: &mut [f32; 65],
+    h_im: &mut [f32; 65],
+) {
+    let mut k: usize = 0;
+    while k < 64 {
+        let xr = x_re[k];
+        let xi = x_im[k];
+        let gr = g_re[k];
+        let gi = g_im[k];
+        let mut ar = h_re[k];
+        ar = xr.mul_add(gr, ar);
+        ar = xi.mul_add(gi, ar);
+        h_re[k] = ar;
+        let mut ai = h_im[k];
+        ai = xr.mul_add(gi, ai);
+        ai = neg32(xi).mul_add(gr, ai);
+        h_im[k] = ai;
+        k += 1;
+    }
+    let xr64 = x_re[64];
+    let xi64 = x_im[64];
+    let gr64 = g_re[64];
+    let gi64 = g_im[64];
+    h_re[64] = add32(h_re[64], add32(mul32(xr64, gr64), mul32(xi64, gi64)));
+    h_im[64] = add32(h_im[64], sub32(mul32(xr64, gi64), mul32(xi64, gr64)));
+}
+
+/// Updates partition frequency response max-power: `h2[k] = max(h2[k], re[k]^2 + im[k]^2)`.
+pub fn compute_freq_response_partition(
+    h_re: &[f32; 65],
+    h_im: &[f32; 65],
+    h2: &mut [f32; 65],
+) {
+    let mut k: usize = 0;
+    while k < 65 {
+        let p = power_bin32(h_re[k], h_im[k]);
+        if p > h2[k] {
+            h2[k] = p;
+        }
+        k += 1;
+    }
+}
+
+/// Computes power spectrum for 65 complex bins: `out[k] = re[k]^2 + im[k]^2`.
+pub fn power_spectrum_65(re: &[f32; 65], im: &[f32; 65], out: &mut [f32; 65]) {
+    let mut k: usize = 0;
+    while k < 65 {
+        out[k] = power_bin32(re[k], im[k]);
+        k += 1;
+    }
+}
+
+/// Computes linear echo power for 65 complex bins: `s2[k] = |Y[k] - E[k]|^2`.
+pub fn linear_echo_power_65(
+    e_re: &[f32; 65],
+    e_im: &[f32; 65],
+    y_re: &[f32; 65],
+    y_im: &[f32; 65],
+    s2: &mut [f32; 65],
+) {
+    let mut k: usize = 0;
+    while k < 65 {
+        let dr = sub32(y_re[k], e_re[k]);
+        let di = sub32(y_im[k], e_im[k]);
+        s2[k] = power_bin32(dr, di);
+        k += 1;
+    }
+}
+
+#[test]
+fn aec3_fir_smoke()
+    panics_only_if { ⊤ }
+{
+    let mut x_re = [0.0_f32; 65];
+    let mut x_im = [0.0_f32; 65];
+    let mut h_re = [0.0_f32; 65];
+    let mut h_im = [0.0_f32; 65];
+    let mut s_re = [0.0_f32; 65];
+    let mut s_im = [0.0_f32; 65];
+    x_re[0] = 3.0_f32;
+    x_im[0] = 4.0_f32;
+    h_re[0] = 2.0_f32;
+    h_im[0] = -1.0_f32;
+    apply_filter_partition(&x_re, &x_im, &h_re, &h_im, &mut s_re, &mut s_im);
+    assert!(s_re[0] == 10.0_f32);
+    assert!(s_im[0] == 5.0_f32);
+
+    let mut out = [0.0_f32; 65];
+    power_spectrum_65(&x_re, &x_im, &mut out);
+    assert!(out[0] == 25.0_f32);
+
+    let mut h2 = [0.0_f32; 65];
+    compute_freq_response_partition(&h_re, &h_im, &mut h2);
+    assert!(h2[0] == 5.0_f32);
+}
